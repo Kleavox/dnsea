@@ -1,3 +1,3 @@
-module github.com/Kleavox/adns-enroll
+module github.com/Kleavox/dnsea
 
 go 1.26

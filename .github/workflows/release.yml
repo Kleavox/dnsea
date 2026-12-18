@@ -75,7 +75,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          image="ghcr.io/${OWNER,,}/adns-enroll"
+          image="ghcr.io/${OWNER,,}/dnsea"
           docker buildx create --use
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
@@ -93,7 +93,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "adns-enroll $TAG"
+          git tag -a "$TAG" -m "dnsea $TAG"
           git push origin "$TAG"
 
       - name: Publish the release
@@ -105,5 +105,5 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          gh release create "$TAG" --repo "$REPOSITORY" --title "adns-enroll ${VERSION}" --latest \
-            --notes "Image: ghcr.io/${OWNER,,}/adns-enroll:${VERSION}"
+          gh release create "$TAG" --repo "$REPOSITORY" --title "dnsea ${VERSION}" --latest \
+            --notes "Image: ghcr.io/${OWNER,,}/dnsea:${VERSION}"

@@ -7,57 +7,107 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/Kleavox/dnsea/internal/seal"
 )
 
-const File = "devices.json"
+const File = "state.enc"
+
+var (
+	ErrKey = errors.New("the data file does not open with this ENCRYPTION_KEY")
+	extra  = []byte("dnsea state v1")
+)
 
 type Status string
 
 const (
-	Waiting  Status = "waiting"
-	Approved Status = "approved"
-	Denied   Status = "denied"
-	Ended    Status = "ended"
+	Active  Status = "active"
+	Revoked Status = "revoked"
 )
 
-type Account struct {
+type Identity struct {
+	Issuer string    `json:"issuer"`
+	Sub    string    `json:"sub"`
+	Linked time.Time `json:"linked"`
+}
+
+type Admin struct {
+	Username   string    `json:"username"`
+	Password   []byte    `json:"password"`
+	Salt       []byte    `json:"salt"`
+	Iterations int       `json:"iterations"`
+	TOTP       []byte    `json:"totp"`
+	LastStep   int64     `json:"lastStep"`
+	Backup     []string  `json:"backup"`
+	Epoch      int64     `json:"epoch"`
+	Link       *Identity `json:"link,omitempty"`
+	LocalOff   bool      `json:"localOff,omitempty"`
+}
+
+type Provider struct {
+	Issuer       string `json:"issuer"`
+	ClientID     string `json:"clientId"`
+	ClientSecret string `json:"clientSecret"`
+	Name         string `json:"name"`
+}
+
+type Person struct {
 	ID         string    `json:"id"`
-	Sub        string    `json:"sub,omitempty"`
-	Email      string    `json:"email"`
+	Issuer     string    `json:"issuer"`
+	Sub        string    `json:"sub"`
+	Email      string    `json:"email,omitempty"`
 	Name       string    `json:"name,omitempty"`
+	Note       string    `json:"note,omitempty"`
 	Status     Status    `json:"status"`
 	ClientIDs  []string  `json:"clientIds,omitempty"`
 	ClientName string    `json:"clientName,omitempty"`
-	Requested  time.Time `json:"requested"`
-	Decided    time.Time `json:"decided,omitzero"`
+	Joined     time.Time `json:"joined"`
+	Changed    time.Time `json:"changed"`
 }
 
-type Device struct {
-	ID       string    `json:"id"`
-	Owner    string    `json:"owner"`
-	Name     string    `json:"name"`
-	Status   string    `json:"status"`
-	ClientID string    `json:"clientId,omitempty"`
-	Created  time.Time `json:"created"`
-	Decided  time.Time `json:"decided,omitzero"`
+type Invite struct {
+	ID      string    `json:"id"`
+	Hash    string    `json:"hash"`
+	Note    string    `json:"note,omitempty"`
+	Email   string    `json:"email,omitempty"`
+	Created time.Time `json:"created"`
+	Expires time.Time `json:"expires"`
+}
+
+type Ended struct {
+	Issuer string    `json:"issuer"`
+	Sub    string    `json:"sub"`
+	SID    string    `json:"sid,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 type State struct {
-	Accounts []Account `json:"accounts"`
-	Retired  []string  `json:"retired"`
+	Admin    *Admin    `json:"admin,omitempty"`
+	Provider *Provider `json:"provider,omitempty"`
+	Pending  *Provider `json:"pending,omitempty"`
+	People   []Person  `json:"people"`
+	Invites  []Invite  `json:"invites"`
 	Made     []string  `json:"made"`
-	Devices  []Device  `json:"devices,omitempty"`
+	Retired  []string  `json:"retired"`
+	Ended    []Ended   `json:"ended"`
 }
+
 type Store struct {
+	Tidy func(*State)
 	path string
+	box  *seal.Box
 	mu   sync.Mutex
 }
 
-func Open(dir string) (*Store, error) {
+func Open(dir string, key []byte) (*Store, error) {
+	box, err := seal.New(seal.Derive(key, "dnsea state"))
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("the encryption key must be 32 bytes")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Store{path: filepath.Join(dir, File)}, nil
+	return &Store{path: filepath.Join(dir, File), box: box}, nil
 }
 
 func (s *Store) Read() (State, error) {
@@ -67,13 +117,17 @@ func (s *Store) Read() (State, error) {
 }
 
 func (s *Store) read() (State, error) {
-	state := State{Accounts: []Account{}, Retired: []string{}, Made: []string{}}
-	body, err := os.ReadFile(s.path)
+	state := State{People: []Person{}, Invites: []Invite{}, Made: []string{}, Retired: []string{}, Ended: []Ended{}}
+	sealed, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
 	if err != nil {
 		return state, err
+	}
+	body, err := s.box.Open(sealed, extra)
+	if err != nil {
+		return state, ErrKey
 	}
 	if err := json.Unmarshal(body, &state); err != nil {
 		return state, err
@@ -91,11 +145,14 @@ func (s *Store) Update(change func(*State) error) error {
 	if err := change(&state); err != nil {
 		return err
 	}
+	if s.Tidy != nil {
+		s.Tidy(&state)
+	}
 	body, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	return s.write(body)
+	return s.write(s.box.Seal(body, extra))
 }
 
 func (s *Store) write(body []byte) error {
@@ -104,23 +161,18 @@ func (s *Store) write(body []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := file.Write(body); err != nil {
-		file.Close()
-		os.Remove(temporary)
-		return err
+	_, err = file.Write(body)
+	if err == nil {
+		err = file.Sync()
 	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		os.Remove(temporary)
-		return err
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	if err := file.Close(); err != nil {
-		os.Remove(temporary)
-		return err
+	if err == nil {
+		err = os.Rename(temporary, s.path)
 	}
-	if err := os.Rename(temporary, s.path); err != nil {
+	if err != nil {
 		os.Remove(temporary)
-		return err
 	}
-	return nil
+	return err
 }

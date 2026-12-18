@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,8 @@ import (
 )
 
 const nobody = "192.0.2.1"
+
+var ErrNoClient = errors.New("adguard has no such client")
 
 type Client struct {
 	base     string
@@ -122,7 +125,7 @@ func (c *Client) SetIDs(ctx context.Context, name string, ids []string) error {
 			return c.call(ctx, http.MethodPost, "clients/update", map[string]any{"name": name, "data": client}, nil)
 		}
 	}
-	return fmt.Errorf("adguard has no client named %s", name)
+	return ErrNoClient
 }
 
 func (c *Client) Delete(ctx context.Context, name string) error {
@@ -158,11 +161,13 @@ func (c *Client) Allow(ctx context.Context, id string) error {
 }
 
 type Encryption struct {
-	Enabled    bool     `json:"enabled"`
-	ServerName string   `json:"server_name"`
-	PortHTTPS  int      `json:"port_https"`
-	PortDoT    int      `json:"port_dns_over_tls"`
-	DNSNames   []string `json:"dns_names"`
+	Enabled        bool     `json:"enabled"`
+	ServerName     string   `json:"server_name"`
+	PortHTTPS      int      `json:"port_https"`
+	PortDNSOverTLS int      `json:"port_dns_over_tls"`
+	DNSNames       []string `json:"dns_names"`
+	ValidChain     bool     `json:"valid_chain"`
+	NotAfter       string   `json:"not_after"`
 }
 
 func (c *Client) Encryption(ctx context.Context) (Encryption, error) {
@@ -171,27 +176,22 @@ func (c *Client) Encryption(ctx context.Context) (Encryption, error) {
 	return encryption, err
 }
 
-func (e Encryption) server() string {
-	if !e.Enabled {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSpace(e.ServerName))
-}
-
 func (e Encryption) DoH(id string) string {
-	host := e.server()
-	if host == "" || e.PortHTTPS == 0 {
+	host := strings.ToLower(strings.TrimSpace(e.ServerName))
+	if host == "" {
 		return ""
 	}
-	if e.PortHTTPS != 443 {
+	if e.Enabled && e.PortHTTPS != 0 && e.PortHTTPS != 443 {
 		host = net.JoinHostPort(host, strconv.Itoa(e.PortHTTPS))
 	}
 	return "https://" + host + "/dns-query/" + id
 }
 
-func (e Encryption) PrivateDNS(id string) string {
-	host := e.server()
-	if host == "" || e.PortDoT != 853 || !slices.ContainsFunc(e.DNSNames, func(name string) bool { return strings.EqualFold(name, "*."+host) }) {
+func (e Encryption) DoT(id string, now time.Time) string {
+	host := strings.ToLower(strings.TrimSpace(e.ServerName))
+	wildcard := slices.ContainsFunc(e.DNSNames, func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), "*."+host) })
+	expires, err := time.Parse(time.RFC3339, e.NotAfter)
+	if !e.Enabled || e.PortDNSOverTLS != 853 || host == "" || !wildcard || !e.ValidChain || err != nil || !now.Before(expires) {
 		return ""
 	}
 	return id + "." + host
