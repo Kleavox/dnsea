@@ -572,7 +572,7 @@ func TestEmptyPeopleStackInOneColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(css), "main.people:has(> section:first-of-type > .empty) {\n    grid-template-columns: minmax(0, 35rem);") {
+	if !regexp.MustCompile(`main\.people:has\(>\s*section:first-of-type\s*>\s*\.empty\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*35rem\);`).MatchString(string(css)) {
 		t.Fatal("no one-column rule for an empty People")
 	}
 	a := newApp(t)
