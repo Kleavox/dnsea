@@ -6,16 +6,19 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/Kleavox/adns-enroll/internal/adguard"
-	"github.com/Kleavox/adns-enroll/internal/store"
+	"github.com/Kleavox/dnsea/internal/adguard"
+	"github.com/Kleavox/dnsea/internal/oidc"
+	"github.com/Kleavox/dnsea/internal/store"
 )
 
 var boom = errors.New("boom")
 
 type memory struct {
+	mu      sync.Mutex
 	clients map[string][]string
 	allowed []string
 	fail    map[string]bool
@@ -27,6 +30,8 @@ func newMemory() *memory {
 }
 
 func (m *memory) step(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.calls = append(m.calls, name)
 	if m.fail[name] {
 		return boom
@@ -47,6 +52,8 @@ func (m *memory) Clients(context.Context) ([]adguard.Entry, error) {
 	if err := m.step("clients"); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var entries []adguard.Entry
 	for name, ids := range m.clients {
 		entries = append(entries, adguard.Entry{Name: name, IDs: slices.Clone(ids)})
@@ -59,6 +66,8 @@ func (m *memory) Add(_ context.Context, name, id string) error {
 	if err := m.step("add"); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, taken := m.clients[name]; taken {
 		return errors.New("taken")
 	}
@@ -73,6 +82,8 @@ func (m *memory) SetIDs(_ context.Context, name string, ids []string) error {
 	if err := m.step("setids"); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, found := m.clients[name]; !found {
 		return errors.New("missing")
 	}
@@ -89,6 +100,8 @@ func (m *memory) Delete(_ context.Context, name string) error {
 	if err := m.step("delete"); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.clients, name)
 	return nil
 }
@@ -97,6 +110,8 @@ func (m *memory) Allowed(context.Context) ([]string, error) {
 	if err := m.step("allowed"); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return slices.Clone(m.allowed), nil
 }
 
@@ -104,6 +119,8 @@ func (m *memory) Allow(_ context.Context, id string) error {
 	if err := m.step("allow"); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if !slices.Contains(m.allowed, id) {
 		m.allowed = append(m.allowed, id)
 	}
@@ -114,6 +131,8 @@ func (m *memory) Disallow(_ context.Context, ids ...string) error {
 	if err := m.step("disallow"); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.allowed = slices.DeleteFunc(m.allowed, func(item string) bool { return slices.Contains(ids, item) })
 	return nil
 }
@@ -122,318 +141,533 @@ var ctx = context.Background()
 
 var clientID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func newService(t *testing.T) (*Service, *memory) {
+const issuer = "https://id.example"
+
+var (
+	budi = oidc.Person{Sub: "pairwise-budi", Email: "budi@example.com", Name: "Budi"}
+	sari = oidc.Person{Sub: "pairwise-sari", Email: "sari@example.com"}
+)
+
+type clock struct{ at time.Time }
+
+func (c *clock) now() time.Time { return c.at }
+
+func newService(t *testing.T) (*Service, *memory, *clock) {
 	t.Helper()
-	saved, err := store.Open(t.TempDir())
+	saved, err := store.Open(t.TempDir(), make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
 	dns := newMemory()
-	now := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
-	return &Service{Store: saved, DNS: dns, Now: func() time.Time { return now }}, dns
+	c := &clock{at: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
+	service := &Service{Store: saved, DNS: dns, Now: c.now}
+	saved.Tidy = service.Tidy
+	return service, dns, c
 }
 
-var budi = Person{Sub: "pairwise-budi", Email: "Budi@Example.com", Name: "budi"}
-
-func seen(t *testing.T, service *Service, person Person) store.Account {
+func invite(t *testing.T, service *Service, note string) string {
 	t.Helper()
-	account, err := service.Seen(ctx, person)
+	code, err := service.Invite(note, "", DefaultLast)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return account
+	return code
 }
 
-func approved(t *testing.T, service *Service, person Person) store.Account {
+func inviteFor(t *testing.T, service *Service, email string) string {
 	t.Helper()
-	account := seen(t, service, person)
-	if err := service.Approve(ctx, account.ID); err != nil {
+	code, err := service.Invite("", email, DefaultLast)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return find(t, service, account.ID)
+	return code
 }
 
-func find(t *testing.T, service *Service, id string) store.Account {
+type lockingDNS struct {
+	*memory
+	onAdd func()
+}
+
+func (l *lockingDNS) Add(ctx context.Context, name, id string) error {
+	l.onAdd()
+	return l.memory.Add(ctx, name, id)
+}
+
+func joined(t *testing.T, service *Service, who oidc.Person) store.Person {
+	t.Helper()
+	person, err := service.Join(ctx, issuer, who, invite(t, service, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return person
+}
+
+func find(t *testing.T, service *Service, id string) store.Person {
 	t.Helper()
 	state, err := service.Store.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, account := range state.Accounts {
-		if account.ID == id {
-			return account
+	for _, person := range state.People {
+		if person.ID == id {
+			return person
 		}
 	}
-	t.Fatalf("no account %s", id)
-	return store.Account{}
+	t.Fatalf("no person %s", id)
+	return store.Person{}
 }
 
 func untouched(t *testing.T, dns *memory) {
 	t.Helper()
-	if ids := dns.clients["Laptop by hand"]; !slices.Equal(ids, []string{"manual0123"}) {
-		t.Fatalf("the hand-made client changed: %v", ids)
+	if !slices.Equal(dns.clients["Laptop by hand"], []string{"manual0123"}) || !slices.Contains(dns.allowed, "manual0123") || !slices.Contains(dns.allowed, "100.64.0.0/10") {
+		t.Fatalf("hand-made entries changed: %v %v", dns.clients, dns.allowed)
 	}
-	for _, kept := range []string{"100.64.0.0/10", "manual0123"} {
-		if !slices.Contains(dns.allowed, kept) {
-			t.Fatalf("a hand-made entry left Allowed clients: %v", dns.allowed)
+}
+
+func TestAnInviteMakesAnActivePersonWithAWorkingAddress(t *testing.T) {
+	service, dns, _ := newService(t)
+	code := invite(t, service, "  Budi's phone  ")
+	if len(code) != 32 || !service.ValidInvite(code) {
+		t.Fatalf("code %q", code)
+	}
+	person, err := service.Join(ctx, issuer, budi, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if person.Status != store.Active || person.Issuer != issuer || person.Sub != budi.Sub || person.Email != budi.Email || person.Note != "Budi's phone" || len(person.ClientIDs) != 1 || !clientID.MatchString(person.ClientIDs[0]) {
+		t.Fatalf("person %#v", person)
+	}
+	if !slices.Equal(dns.clients[person.ClientName], person.ClientIDs) || !slices.Contains(dns.allowed, person.ClientIDs[0]) {
+		t.Fatalf("clients %v allowed %v", dns.clients, dns.allowed)
+	}
+	if person.ClientName != "budi@example.com · "+person.ID {
+		t.Fatalf("client name %q", person.ClientName)
+	}
+	state, _ := service.Store.Read()
+	if len(state.Invites) != 0 || !slices.Contains(state.Made, person.ClientName) {
+		t.Fatalf("state %#v", state)
+	}
+	if service.ValidInvite(code) {
+		t.Fatal("an invite worked twice")
+	}
+	if _, err := service.Join(ctx, issuer, sari, code); !errors.Is(err, ErrInvite) {
+		t.Fatalf("second use: %v", err)
+	}
+	untouched(t, dns)
+}
+
+func TestTheInviteCodeIsNotStored(t *testing.T) {
+	service, _, _ := newService(t)
+	code := invite(t, service, "")
+	state, _ := service.Store.Read()
+	if len(state.Invites) != 1 || state.Invites[0].Hash == code || strings.Contains(state.Invites[0].Hash, code) {
+		t.Fatalf("invites %#v", state.Invites)
+	}
+}
+
+func TestAnExpiredOrCancelledInviteDoesNothing(t *testing.T) {
+	service, dns, c := newService(t)
+	expired := invite(t, service, "")
+	c.at = c.at.Add(7*24*time.Hour + time.Second)
+	if service.ValidInvite(expired) {
+		t.Fatal("an expired invite is valid")
+	}
+	if _, err := service.Join(ctx, issuer, budi, expired); !errors.Is(err, ErrInvite) {
+		t.Fatalf("expired: %v", err)
+	}
+	cancelled := invite(t, service, "")
+	state, _ := service.Store.Read()
+	if len(state.Invites) != 1 {
+		t.Fatalf("an expired invite was kept: %#v", state.Invites)
+	}
+	if err := service.CancelInvite(state.Invites[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Join(ctx, issuer, budi, cancelled); !errors.Is(err, ErrInvite) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	if err := service.CancelInvite("nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancel unknown: %v", err)
+	}
+	state, _ = service.Store.Read()
+	if len(state.People) != 0 || len(dns.calls) != 0 {
+		t.Fatalf("people %v calls %v", state.People, dns.calls)
+	}
+}
+
+func TestAnActivePersonWithAnInviteKeepsTheInvite(t *testing.T) {
+	service, _, _ := newService(t)
+	first := joined(t, service, budi)
+	code := invite(t, service, "")
+	again, err := service.Join(ctx, issuer, oidc.Person{Sub: budi.Sub, Email: "new@example.com"}, code)
+	if err != nil || again.ID != first.ID || !slices.Equal(again.ClientIDs, first.ClientIDs) || again.Email != "new@example.com" {
+		t.Fatalf("got %#v, %v", again, err)
+	}
+	if !service.ValidInvite(code) {
+		t.Fatal("the invite was used up")
+	}
+}
+
+func TestTheSameSubjectFromAnotherIssuerIsSomeoneElse(t *testing.T) {
+	service, _, _ := newService(t)
+	first := joined(t, service, budi)
+	other, err := service.Join(ctx, "https://other.example", budi, invite(t, service, ""))
+	if err != nil || other.ID == first.ID {
+		t.Fatalf("got %#v, %v", other, err)
+	}
+}
+
+func TestSignInWithoutAnInviteRecordsNobody(t *testing.T) {
+	service, _, _ := newService(t)
+	if _, err := service.SignIn(issuer, budi); !errors.Is(err, ErrNotInvited) {
+		t.Fatalf("stranger: %v", err)
+	}
+	state, _ := service.Store.Read()
+	if len(state.People) != 0 {
+		t.Fatal("a stranger was recorded")
+	}
+	person := joined(t, service, budi)
+	got, err := service.SignIn(issuer, oidc.Person{Sub: budi.Sub, Name: "Budi S"})
+	if err != nil || got.ID != person.ID || got.Name != "Budi S" || got.Email != budi.Email {
+		t.Fatalf("got %#v, %v", got, err)
+	}
+	if err := service.Revoke(ctx, person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SignIn(issuer, budi); !errors.Is(err, ErrState) {
+		t.Fatalf("revoked: %v", err)
+	}
+}
+
+func TestAJoinWhileAdGuardFailsLeavesNothingAndKeepsTheInvite(t *testing.T) {
+	for _, step := range []string{"add", "allow"} {
+		service, dns, _ := newService(t)
+		code := invite(t, service, "")
+		dns.fail[step] = true
+		if _, err := service.Join(ctx, issuer, budi, code); err == nil || errors.Is(err, ErrInvite) {
+			t.Fatalf("%s: %v", step, err)
+		}
+		state, _ := service.Store.Read()
+		if len(state.People) != 0 || len(dns.clients) != 1 || len(dns.allowed) != 2 || !service.ValidInvite(code) {
+			t.Fatalf("%s: people %v clients %v allowed %v", step, state.People, dns.clients, dns.allowed)
 		}
 	}
 }
 
-func TestAFirstVisitRecordsOneWaitingAccountForTheSubject(t *testing.T) {
-	service, _ := newService(t)
-	first := seen(t, service, budi)
-	if first.Status != store.Waiting || first.Sub != budi.Sub || first.Email != "budi@example.com" || first.Name != "budi" {
-		t.Fatalf("account %#v", first)
+func TestTwoJoinsWithOneInviteMakeOnePerson(t *testing.T) {
+	service, dns, _ := newService(t)
+	code := invite(t, service, "")
+	var wait sync.WaitGroup
+	errs := make([]error, 2)
+	for i, who := range []oidc.Person{budi, sari} {
+		wait.Go(func() { _, errs[i] = service.Join(ctx, issuer, who, code) })
 	}
-	again := seen(t, service, Person{Sub: budi.Sub, Email: "budi@new.example", Name: "budi"})
+	wait.Wait()
 	state, _ := service.Store.Read()
-	if again.ID != first.ID || len(state.Accounts) != 1 || state.Accounts[0].Email != "budi@new.example" {
-		t.Fatalf("accounts %#v", state.Accounts)
+	if len(state.People) != 1 || (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("people %v errors %v", state.People, errs)
 	}
-	if _, err := service.Seen(ctx, Person{Email: "nobody@example.com"}); err == nil {
-		t.Fatal("an account needs a subject")
+	if !errors.Is(errors.Join(errs...), ErrInvite) {
+		t.Fatalf("errors %v", errs)
+	}
+	if len(dns.clients) != 2 || len(dns.allowed) != 3 {
+		t.Fatalf("the loser left %v %v", dns.clients, dns.allowed)
 	}
 }
 
-func TestApprovingGivesTheAccountOneAddressInAdGuard(t *testing.T) {
-	service, dns := newService(t)
-	account := approved(t, service, budi)
-	if account.Status != store.Approved || len(account.ClientIDs) != 1 || !clientID.MatchString(account.ClientIDs[0]) {
-		t.Fatalf("account %#v", account)
+func TestRevokingStopsTheAddressAndANewInviteBringsANewOne(t *testing.T) {
+	service, dns, _ := newService(t)
+	person := joined(t, service, budi)
+	dns.calls = nil
+	if err := service.Revoke(ctx, person.ID); err != nil {
+		t.Fatal(err)
 	}
-	if ids := dns.clients[account.ClientName]; !slices.Equal(ids, account.ClientIDs) {
-		t.Fatalf("client %v", dns.clients)
+	if !slices.Equal(dns.calls, []string{"disallow", "delete"}) {
+		t.Fatalf("calls %v", dns.calls)
 	}
-	if !slices.Contains(dns.allowed, account.ClientIDs[0]) {
-		t.Fatalf("allowed %v", dns.allowed)
+	got := find(t, service, person.ID)
+	if got.Status != store.Revoked || len(got.ClientIDs) != 0 || slices.Contains(dns.allowed, person.ClientIDs[0]) || dns.clients[person.ClientName] != nil {
+		t.Fatalf("person %#v clients %v allowed %v", got, dns.clients, dns.allowed)
+	}
+	if err := service.Revoke(ctx, person.ID); !errors.Is(err, ErrState) {
+		t.Fatalf("revoke twice: %v", err)
+	}
+	back, err := service.Join(ctx, issuer, budi, invite(t, service, ""))
+	if err != nil || back.ID != person.ID || back.Status != store.Active || back.ClientIDs[0] == person.ClientIDs[0] {
+		t.Fatalf("got %#v, %v", back, err)
 	}
 	state, _ := service.Store.Read()
-	if !slices.Contains(state.Made, account.ClientName) {
-		t.Fatalf("made %v", state.Made)
+	if !slices.Contains(state.Retired, person.ClientIDs[0]) {
+		t.Fatal("the old address is not retired")
 	}
 	untouched(t, dns)
 }
 
-func TestAFailedApprovalLeavesNothingBehind(t *testing.T) {
-	service, dns := newService(t)
-	account := seen(t, service, budi)
-	dns.fail["allow"] = true
-	if err := service.Approve(ctx, account.ID); err == nil {
-		t.Fatal("expected the approval to fail")
+func TestOnlyARevokedPersonCanBeRemoved(t *testing.T) {
+	service, _, _ := newService(t)
+	person := joined(t, service, budi)
+	if err := service.Remove(person.ID); !errors.Is(err, ErrState) {
+		t.Fatalf("remove active: %v", err)
 	}
-	if got := find(t, service, account.ID); got.Status != store.Waiting || len(got.ClientIDs) != 0 {
-		t.Fatalf("account %#v", got)
-	}
-	if len(dns.clients) != 1 {
-		t.Fatalf("clients %v", dns.clients)
-	}
-	dns.fail["allow"] = false
-	if err := service.Approve(ctx, account.ID); err != nil {
+	service.Revoke(ctx, person.ID)
+	if err := service.Remove(person.ID); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestRejectingAndRevokingLeaveNoWorkingAddress(t *testing.T) {
-	service, dns := newService(t)
-	waiting := seen(t, service, Person{Sub: "s2", Email: "sari@example.com"})
-	if err := service.Reject(waiting.ID); err != nil {
-		t.Fatal(err)
-	}
-	if find(t, service, waiting.ID).Status != store.Denied {
-		t.Fatal("not denied")
-	}
-	account := approved(t, service, budi)
-	old := account.ClientIDs[0]
-	if err := service.Revoke(ctx, account.ID); err != nil {
-		t.Fatal(err)
-	}
-	got := find(t, service, account.ID)
-	if got.Status != store.Denied || len(got.ClientIDs) != 0 || slices.Contains(dns.allowed, old) || dns.clients[account.ClientName] != nil {
-		t.Fatalf("account %#v allowed %v clients %v", got, dns.allowed, dns.clients)
 	}
 	state, _ := service.Store.Read()
-	if !slices.Contains(state.Retired, old) {
-		t.Fatalf("retired %v", state.Retired)
+	if len(state.People) != 0 {
+		t.Fatal("not removed")
 	}
-	again := approved(t, service, budi)
-	if again.ClientIDs[0] == old {
-		t.Fatal("an approval after a revoke makes a new address")
+	if err := service.Remove(person.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("remove twice: %v", err)
 	}
-	untouched(t, dns)
 }
 
 func TestANewAddressNeverLeavesAMomentWithoutOne(t *testing.T) {
-	service, dns := newService(t)
-	account := approved(t, service, budi)
-	old := account.ClientIDs[0]
-	if err := service.Renew(ctx, account.ID); err != nil {
+	service, dns, _ := newService(t)
+	person := joined(t, service, budi)
+	old := person.ClientIDs[0]
+	dns.calls = nil
+	if err := service.Renew(ctx, person.ID); err != nil {
 		t.Fatal(err)
 	}
-	got := find(t, service, account.ID)
+	got := find(t, service, person.ID)
 	fresh := got.ClientIDs[0]
 	if fresh == old || len(got.ClientIDs) != 1 || !slices.Equal(dns.clients[got.ClientName], []string{fresh}) {
-		t.Fatalf("account %#v clients %v", got, dns.clients)
+		t.Fatalf("person %#v clients %v", got, dns.clients)
 	}
 	if slices.Contains(dns.allowed, old) || !slices.Contains(dns.allowed, fresh) {
 		t.Fatalf("allowed %v", dns.allowed)
 	}
-	firstAllow := slices.Index(dns.calls, "allow")
-	firstDisallow := slices.Index(dns.calls[firstAllow:], "disallow")
-	if firstDisallow < 0 {
+	if allow, disallow := slices.Index(dns.calls, "allow"), slices.Index(dns.calls, "disallow"); allow < 0 || disallow < allow {
 		t.Fatalf("calls %v", dns.calls)
 	}
 	untouched(t, dns)
 }
 
 func TestARenewalThatFailsKeepsTheOldAddress(t *testing.T) {
-	service, dns := newService(t)
-	account := approved(t, service, budi)
+	service, dns, _ := newService(t)
+	person := joined(t, service, budi)
 	dns.fail["allow"] = true
-	if err := service.Renew(ctx, account.ID); err == nil {
+	if err := service.Renew(ctx, person.ID); err == nil {
 		t.Fatal("expected the renewal to fail")
 	}
-	got := find(t, service, account.ID)
-	if !slices.Equal(got.ClientIDs, account.ClientIDs) || !slices.Equal(dns.clients[got.ClientName], account.ClientIDs) {
-		t.Fatalf("account %#v clients %v", got, dns.clients)
+	got := find(t, service, person.ID)
+	if !slices.Equal(got.ClientIDs, person.ClientIDs) || !slices.Equal(dns.clients[got.ClientName], person.ClientIDs) {
+		t.Fatalf("person %#v clients %v", got, dns.clients)
 	}
 }
 
-func legacyState(t *testing.T, service *Service) {
-	t.Helper()
-	day := func(d int) time.Time { return time.Date(2026, 10, d, 9, 0, 0, 0, time.UTC) }
-	err := service.Store.Update(func(state *store.State) error {
-		state.Devices = []store.Device{
-			{ID: "d1", Owner: "owner@example.com", Name: "Laptop", Status: "approved", ClientID: "11111111111111111111111111111111", Created: day(12)},
-			{ID: "d2", Owner: "owner@example.com", Name: "Phone", Status: "approved", ClientID: "22222222222222222222222222222222", Created: day(13)},
-			{ID: "d3", Owner: "owner@example.com", Name: "Tablet", Status: "waiting", Created: day(14)},
+func TestEachDurationIsKeptAndOthersRefused(t *testing.T) {
+	service, _, c := newService(t)
+	for _, d := range Lasts {
+		code, err := service.Invite("", "", d)
+		if err != nil {
+			t.Fatalf("%v: %v", d, err)
 		}
+		state, _ := service.Store.Read()
+		index := slices.IndexFunc(state.Invites, func(invite store.Invite) bool { return invite.Hash == hash(code) })
+		if index < 0 || !state.Invites[index].Expires.Equal(c.at.Add(d)) {
+			t.Fatalf("%v: invites %#v", d, state.Invites)
+		}
+	}
+	for _, d := range []time.Duration{30 * time.Minute, 0, -time.Hour, 7 * 24 * time.Hour} {
+		if _, err := service.Invite("", "", d); !errors.Is(err, ErrLasts) {
+			t.Fatalf("%v: %v", d, err)
+		}
+	}
+	state, _ := service.Store.Read()
+	if len(state.Invites) != len(Lasts) {
+		t.Fatalf("invites %#v", state.Invites)
+	}
+	if DefaultLast != 24*time.Hour || EndedFor != 12*time.Hour || !slices.Contains(Lasts, DefaultLast) {
+		t.Fatalf("%v %v %v", Lasts, DefaultLast, EndedFor)
+	}
+}
+
+func TestEmailsAreNormalisedAndChecked(t *testing.T) {
+	service, _, _ := newService(t)
+	code, err := service.Invite("", " Ibu@Gmail.COM ", DefaultLast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _ := service.Store.Read()
+	if len(state.Invites) != 1 || state.Invites[0].Email != "ibu@gmail.com" || state.Invites[0].Hash != hash(code) {
+		t.Fatalf("invites %#v", state.Invites)
+	}
+	if _, err := service.Invite("", "   ", DefaultLast); err != nil {
+		t.Fatalf("a blank address means no lock: %v", err)
+	}
+	if state, _ = service.Store.Read(); len(state.Invites) != 2 || state.Invites[1].Email != "" {
+		t.Fatalf("invites %#v", state.Invites)
+	}
+	longest := strings.Repeat("a", 254-len("@b.co")) + "@b.co"
+	if _, err := service.Invite("", longest, DefaultLast); err != nil {
+		t.Fatalf("254 bytes: %v", err)
+	}
+	for _, bad := range []string{"ibu", "ibu@gmail", "a@b@c.d", "ibü@gmail.com", "@gmail.com", "ibu@.com", "ibu@gmail.com.", "i bu@gmail.com", "ib\nu@gmail.com", strings.Repeat("a", 255-len("@b.co")) + "@b.co"} {
+		if _, err := service.Invite("", bad, DefaultLast); !errors.Is(err, ErrEmail) {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	if state, _ = service.Store.Read(); len(state.Invites) != 3 {
+		t.Fatalf("a refused address stored an invite: %#v", state.Invites)
+	}
+	if NormalEmail(" IBU@Gmail.COM ") != "ibu@gmail.com" || !ValidEmail("bob@example.com") || ValidEmail("") {
+		t.Fatal("NormalEmail or ValidEmail")
+	}
+	for _, kept := range []string{"İbu@gmail.com", "Kbu@gmail.com", "ibü@gmail.com"} {
+		if got := NormalEmail(kept); got != kept {
+			t.Fatalf("NormalEmail(%q) = %q, want it untouched", kept, got)
+		}
+	}
+}
+
+func TestALookalikeAddressIsNotTheLockedAddress(t *testing.T) {
+	service, dns, _ := newService(t)
+	ibu := inviteFor(t, service, "ibu@gmail.com")
+	kbu := inviteFor(t, service, "kbu@gmail.com")
+	for _, tried := range []struct{ code, email string }{
+		{ibu, "İbu@gmail.com"},
+		{kbu, "Kbu@gmail.com"},
+	} {
+		if _, err := service.Join(ctx, issuer, oidc.Person{Sub: "pairwise-fake", Email: tried.email}, tried.code); !errors.Is(err, ErrForOther) {
+			t.Fatalf("%q: %v", tried.email, err)
+		}
+	}
+	state, _ := service.Store.Read()
+	if len(state.People) != 0 || len(dns.calls) != 0 || !service.ValidInvite(ibu) || !service.ValidInvite(kbu) {
+		t.Fatalf("people %v calls %v invites %v", state.People, dns.calls, state.Invites)
+	}
+	untouched(t, dns)
+}
+
+func TestALockedInviteJoinsOnlyItsAddress(t *testing.T) {
+	service, dns, _ := newService(t)
+	code := inviteFor(t, service, "ibu@gmail.com")
+	for _, who := range []oidc.Person{{Sub: "pairwise-bob", Email: "bob@gmail.com"}, {Sub: "pairwise-bob"}} {
+		if _, err := service.Join(ctx, issuer, who, code); !errors.Is(err, ErrForOther) {
+			t.Fatalf("%q: %v", who.Email, err)
+		}
+	}
+	state, _ := service.Store.Read()
+	if len(state.People) != 0 || len(dns.calls) != 0 || !service.ValidInvite(code) || len(state.Invites) != 1 {
+		t.Fatalf("people %v calls %v invites %v", state.People, dns.calls, state.Invites)
+	}
+	untouched(t, dns)
+	person, err := service.Join(ctx, issuer, oidc.Person{Sub: "pairwise-ibu", Email: "IBU@gmail.com"}, code)
+	if err != nil || person.Status != store.Active || person.Email != "ibu@gmail.com" {
+		t.Fatalf("got %#v, %v", person, err)
+	}
+	if service.ValidInvite(code) {
+		t.Fatal("a locked invite worked twice")
+	}
+}
+
+func TestALockAppliedWhileAdGuardWorksStillStopsTheJoin(t *testing.T) {
+	service, dns, _ := newService(t)
+	code := invite(t, service, "")
+	service.DNS = &lockingDNS{memory: dns, onAdd: func() {
+		err := service.Store.Update(func(state *store.State) error {
+			state.Invites[0].Email = "ibu@gmail.com"
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if _, err := service.Join(ctx, issuer, oidc.Person{Sub: "pairwise-bob", Email: "bob@gmail.com"}, code); !errors.Is(err, ErrForOther) {
+		t.Fatalf("got %v", err)
+	}
+	state, _ := service.Store.Read()
+	if len(state.People) != 0 || len(state.Invites) != 1 || len(dns.clients) != 1 || len(dns.allowed) != 2 {
+		t.Fatalf("people %v invites %v clients %v allowed %v", state.People, state.Invites, dns.clients, dns.allowed)
+	}
+	untouched(t, dns)
+}
+
+func TestAnActivePersonKeepsALockedInviteForSomeoneElse(t *testing.T) {
+	service, _, _ := newService(t)
+	first := joined(t, service, budi)
+	code := inviteFor(t, service, "ibu@gmail.com")
+	again, err := service.Join(ctx, issuer, budi, code)
+	if err != nil || again.ID != first.ID || !slices.Equal(again.ClientIDs, first.ClientIDs) {
+		t.Fatalf("got %#v, %v", again, err)
+	}
+	if !service.ValidInvite(code) {
+		t.Fatal("the locked invite was used up")
+	}
+}
+
+func TestAnUnrelatedWriteDropsExpiredInvitesAndOldEndedEntries(t *testing.T) {
+	service, _, c := newService(t)
+	start := c.at
+	if _, err := service.Invite("", "", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	later := invite(t, service, "")
+	err := service.Store.Update(func(state *store.State) error {
+		state.Ended = append(state.Ended,
+			store.Ended{Issuer: issuer, Sub: "old", At: start},
+			store.Ended{Issuer: issuer, Sub: "kept", At: start.Add(time.Hour)},
+		)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestDevicesFromBeforeBecomeOneAccountThatKeepsEveryAddress(t *testing.T) {
-	service, dns := newService(t)
-	legacyState(t, service)
-	dns.clients["Laptop · owner@example.com · d1"] = []string{"11111111111111111111111111111111"}
-	dns.clients["Phone · owner@example.com · d2"] = []string{"22222222222222222222222222222222"}
-	dns.allowed = append(dns.allowed, "11111111111111111111111111111111", "22222222222222222222222222222222")
-	if err := service.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	state, _ := service.Store.Read()
-	if len(state.Devices) != 0 || len(state.Accounts) != 1 {
-		t.Fatalf("state %#v", state)
+	if len(state.Invites) != 2 || len(state.Ended) != 2 {
+		t.Fatalf("seeded %#v %#v", state.Invites, state.Ended)
 	}
-	legacy := state.Accounts[0]
-	if legacy.Sub != "" || legacy.Status != store.Approved || legacy.Email != "owner@example.com" || legacy.ClientName != "Phone · owner@example.com · d2" || !slices.Equal(legacy.ClientIDs, []string{"22222222222222222222222222222222", "11111111111111111111111111111111"}) {
-		t.Fatalf("legacy %#v", legacy)
-	}
-	if err := service.Reconcile(ctx); err != nil {
+	c.at = start.Add(EndedFor)
+	if err := service.Store.Update(func(state *store.State) error {
+		state.Provider = &store.Provider{Issuer: issuer}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, left := dns.clients["Laptop · owner@example.com · d1"]; left {
-		t.Fatalf("clients %v", dns.clients)
+	state, _ = service.Store.Read()
+	if state.Provider == nil || len(state.Invites) != 1 || state.Invites[0].Hash != hash(later) {
+		t.Fatalf("invites %#v", state.Invites)
 	}
-	if !slices.Equal(dns.clients["Phone · owner@example.com · d2"], legacy.ClientIDs) {
-		t.Fatalf("clients %v", dns.clients)
+	if len(state.Ended) != 1 || state.Ended[0].Sub != "kept" {
+		t.Fatalf("ended %#v", state.Ended)
 	}
-	for _, id := range legacy.ClientIDs {
-		if !slices.Contains(dns.allowed, id) {
-			t.Fatalf("allowed %v", dns.allowed)
-		}
-	}
-	untouched(t, dns)
-	if err := service.Migrate(); err != nil {
+	c.at = start.Add(time.Hour + EndedFor - time.Second)
+	if err := service.Store.Update(func(state *store.State) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := service.Store.Read(); len(again.Accounts) != 1 {
-		t.Fatalf("a second start converted twice: %#v", again.Accounts)
+	if state, _ = service.Store.Read(); len(state.Ended) != 1 {
+		t.Fatalf("an entry just under 12 hours old went: %#v", state.Ended)
 	}
-}
-
-func TestLinkingMovesTheOldAddressesToThePawlAccount(t *testing.T) {
-	service, dns := newService(t)
-	legacyState(t, service)
-	if err := service.Migrate(); err != nil {
+	c.at = start.Add(time.Hour + EndedFor)
+	if err := service.Store.Update(func(state *store.State) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := service.Store.Read()
-	legacy := before.Accounts[0]
-	owner := seen(t, service, Person{Sub: "pairwise-owner", Email: "Owner@example.com"})
-	stranger := seen(t, service, Person{Sub: "pairwise-other", Email: "other@example.com"})
-	if err := service.Link(stranger.ID, legacy.ID); !errors.Is(err, ErrState) {
-		t.Fatalf("a different email links: %v", err)
+	if state, _ = service.Store.Read(); len(state.Ended) != 0 {
+		t.Fatalf("an entry 12 hours old stayed: %#v", state.Ended)
 	}
-	if err := service.Link(owner.ID, legacy.ID); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := service.Store.Read()
-	if len(after.Accounts) != 2 {
-		t.Fatalf("accounts %#v", after.Accounts)
-	}
-	got := find(t, service, owner.ID)
-	if got.Status != store.Approved || got.ClientName != legacy.ClientName || !slices.Equal(got.ClientIDs, legacy.ClientIDs) {
-		t.Fatalf("account %#v", got)
-	}
-	if err := service.Link(owner.ID, legacy.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("linking twice: %v", err)
-	}
-	untouched(t, dns)
-}
-
-func TestAnAccountGoneFromPawlStopsAndComesBackWithTheSameAddress(t *testing.T) {
-	service, dns := newService(t)
-	gone := approved(t, service, budi)
-	stays := approved(t, service, Person{Sub: "pairwise-sari", Email: "sari@example.com"})
-	asked, err := service.Subjects()
-	if err != nil || !slices.Equal(slices.Sorted(slices.Values(asked)), []string{"pairwise-budi", "pairwise-sari"}) {
-		t.Fatalf("subjects %v err %v", asked, err)
-	}
-	later := approved(t, service, Person{Sub: "pairwise-later", Email: "later@example.com"})
-	if err := service.EndMissing(ctx, asked, []string{"pairwise-sari"}); err != nil {
-		t.Fatal(err)
-	}
-	ended := find(t, service, gone.ID)
-	if ended.Status != store.Ended || !slices.Equal(ended.ClientIDs, gone.ClientIDs) || slices.Contains(dns.allowed, gone.ClientIDs[0]) || dns.clients[gone.ClientName] != nil {
-		t.Fatalf("ended %#v allowed %v", ended, dns.allowed)
-	}
-	if find(t, service, stays.ID).Status != store.Approved || find(t, service, later.ID).Status != store.Approved {
-		t.Fatal("an account Pawl still knows, or one not asked about, was ended")
-	}
-	back := seen(t, service, budi)
-	if back.Status != store.Approved || !slices.Equal(back.ClientIDs, gone.ClientIDs) || !slices.Contains(dns.allowed, gone.ClientIDs[0]) || !slices.Equal(dns.clients[gone.ClientName], gone.ClientIDs) {
-		t.Fatalf("back %#v clients %v", back, dns.clients)
-	}
-	untouched(t, dns)
 }
 
 func TestReconcileRepairsDriftBothWaysAndNothingElse(t *testing.T) {
-	service, dns := newService(t)
-	account := approved(t, service, budi)
-	revoked := approved(t, service, Person{Sub: "pairwise-sari", Email: "sari@example.com"})
+	service, dns, _ := newService(t)
+	person := joined(t, service, budi)
+	revoked := joined(t, service, sari)
 	if err := service.Revoke(ctx, revoked.ID); err != nil {
 		t.Fatal(err)
 	}
-	delete(dns.clients, account.ClientName)
-	dns.allowed = slices.DeleteFunc(dns.allowed, func(id string) bool { return id == account.ClientIDs[0] })
+	delete(dns.clients, person.ClientName)
+	dns.allowed = slices.DeleteFunc(dns.allowed, func(id string) bool { return id == person.ClientIDs[0] })
 	dns.allowed = append(dns.allowed, revoked.ClientIDs...)
-	dns.allowed = append(dns.allowed, find(t, service, revoked.ID).ClientIDs...)
-	state, _ := service.Store.Read()
-	dns.allowed = append(dns.allowed, state.Retired...)
+	dns.clients[revoked.ClientName] = revoked.ClientIDs
 	if err := service.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(dns.clients[account.ClientName], account.ClientIDs) || !slices.Contains(dns.allowed, account.ClientIDs[0]) {
+	if !slices.Equal(dns.clients[person.ClientName], person.ClientIDs) || !slices.Contains(dns.allowed, person.ClientIDs[0]) {
 		t.Fatalf("clients %v allowed %v", dns.clients, dns.allowed)
 	}
-	for _, id := range state.Retired {
-		if slices.Contains(dns.allowed, id) {
-			t.Fatalf("a retired address still works: %v", dns.allowed)
-		}
+	if slices.Contains(dns.allowed, revoked.ClientIDs[0]) || dns.clients[revoked.ClientName] != nil {
+		t.Fatalf("a revoked address still works: %v %v", dns.clients, dns.allowed)
 	}
 	untouched(t, dns)
 }

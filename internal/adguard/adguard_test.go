@@ -3,12 +3,14 @@ package adguard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fake struct {
@@ -129,8 +131,8 @@ func TestChangingAnIDKeepsEveryOtherSettingOfTheClient(t *testing.T) {
 	if ids := client["ids"].([]any); len(ids) != 2 || ids[1] != "fresh4567" {
 		t.Fatalf("ids %#v", ids)
 	}
-	if err := api.SetIDs(context.Background(), "Nobody", []string{"x"}); err == nil {
-		t.Fatal("a missing client is an error")
+	if err := api.SetIDs(context.Background(), "nobody@example.com", []string{"x"}); !errors.Is(err, ErrNoClient) || strings.Contains(err.Error(), "nobody") {
+		t.Fatalf("a missing client: %v", err)
 	}
 }
 
@@ -200,7 +202,7 @@ func TestDeletingAClientAndListingClients(t *testing.T) {
 	}
 }
 
-func TestTheAddressesComeFromAdGuardsEncryptionSettings(t *testing.T) {
+func TestTheAddressComesFromAdGuardsServerName(t *testing.T) {
 	f := newFake()
 	api := f.server(t)
 	const id = "0123456789abcdef0123456789abcdef"
@@ -211,50 +213,73 @@ func TestTheAddressesComeFromAdGuardsEncryptionSettings(t *testing.T) {
 	if got := encryption.DoH(id); got != "https://resolver.example.test/dns-query/"+id {
 		t.Fatalf("DoH %q", got)
 	}
-	if got := encryption.PrivateDNS(id); got != id+".resolver.example.test" {
-		t.Fatalf("private DNS %q", got)
-	}
-	f.tls["server_name"] = "other.example.test"
-	f.tls["port_https"] = 8443
+	f.tls = map[string]any{"enabled": false, "server_name": "q.example.test"}
 	encryption, _ = api.Encryption(context.Background())
-	if got := encryption.DoH(id); got != "https://other.example.test:8443/dns-query/"+id {
-		t.Fatalf("DoH %q", got)
-	}
-	if got := encryption.PrivateDNS(id); got != "" {
-		t.Fatalf("a certificate for another name offers no private DNS: %q", got)
+	if got := encryption.DoH(id); got != "https://q.example.test/dns-query/"+id {
+		t.Fatalf("behind a proxy: %q", got)
 	}
 }
 
-func TestNoAddressIsMadeForWhatAdGuardDoesNotServe(t *testing.T) {
+func TestThePrivateDNSHostnameNeedsAdGuardToServeDoT(t *testing.T) {
+	f := newFake()
+	f.tls["valid_chain"] = true
+	f.tls["not_after"] = "2027-03-01T10:47:32Z"
+	api := f.server(t)
 	const id = "0123456789abcdef0123456789abcdef"
-	served := Encryption{Enabled: true, ServerName: "Resolver.Example.Test", PortHTTPS: 443, PortDoT: 853, DNSNames: []string{"*.resolver.example.test"}}
-	if served.PrivateDNS(id) != id+".resolver.example.test" {
-		t.Fatalf("names are compared without case: %q", served.PrivateDNS(id))
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	encryption, err := api.Encryption(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, encryption := range map[string]Encryption{
-		"encryption off": {ServerName: "resolver.example.test", PortHTTPS: 443, PortDoT: 853, DNSNames: []string{"*.resolver.example.test"}},
-		"no server name": {Enabled: true, PortHTTPS: 443, PortDoT: 853},
-	} {
-		if encryption.DoH(id) != "" || encryption.PrivateDNS(id) != "" {
-			t.Errorf("%s: %q %q", name, encryption.DoH(id), encryption.PrivateDNS(id))
-		}
+	if encryption.PortDNSOverTLS != 853 || !encryption.ValidChain || encryption.NotAfter != "2027-03-01T10:47:32Z" || !slices.Contains(encryption.DNSNames, "*.resolver.example.test") {
+		t.Fatalf("read as %#v", encryption)
 	}
-	noHTTPS := served
-	noHTTPS.PortHTTPS = 0
-	if noHTTPS.DoH(id) != "" {
-		t.Errorf("HTTPS port 0: %q", noHTTPS.DoH(id))
+	if got := encryption.DoT(id, now); got != id+".resolver.example.test" {
+		t.Fatalf("DoT %q", got)
+	}
+	ready := func() Encryption {
+		return Encryption{Enabled: true, ServerName: " Q.Example.Test ", PortDNSOverTLS: 853, DNSNames: []string{"q.example.test", "*.Q.EXAMPLE.test"}, ValidChain: true, NotAfter: "2027-03-01T10:47:32Z"}
+	}
+	if got := ready().DoT(id, now); got != id+".q.example.test" {
+		t.Fatalf("DoT %q", got)
 	}
 	for name, change := range map[string]func(*Encryption){
-		"DoT off":               func(e *Encryption) { e.PortDoT = 0 },
-		"DoT not on 853":        func(e *Encryption) { e.PortDoT = 8853 },
-		"no wildcard":           func(e *Encryption) { e.DNSNames = []string{"resolver.example.test"} },
-		"a deeper wildcard":     func(e *Encryption) { e.DNSNames = []string{"*.sub.resolver.example.test"} },
-		"the parent's wildcard": func(e *Encryption) { e.DNSNames = []string{"*.example.test"} },
+		"encryption off":         func(e *Encryption) { e.Enabled = false },
+		"DoT off":                func(e *Encryption) { e.PortDNSOverTLS = 0 },
+		"DoT on another port":    func(e *Encryption) { e.PortDNSOverTLS = 8853 },
+		"no server name":         func(e *Encryption) { e.ServerName = " " },
+		"no wildcard name":       func(e *Encryption) { e.DNSNames = []string{"q.example.test"} },
+		"a wildcard for another": func(e *Encryption) { e.DNSNames = []string{"*.other.example.test"} },
+		"no names":               func(e *Encryption) { e.DNSNames = nil },
+		"an unverified chain":    func(e *Encryption) { e.ValidChain = false },
+		"expired":                func(e *Encryption) { e.NotAfter = "2026-12-16T09:00:00Z" },
+		"no expiry":              func(e *Encryption) { e.NotAfter = "" },
+		"an unreadable expiry":   func(e *Encryption) { e.NotAfter = "soon" },
 	} {
-		encryption := served
+		encryption := ready()
 		change(&encryption)
-		if got := encryption.PrivateDNS(id); got != "" {
-			t.Errorf("%s: %q", name, got)
+		if got := encryption.DoT(id, now); got != "" {
+			t.Errorf("%s: DoT %q", name, got)
+		}
+	}
+}
+
+func TestThePortIsAddedOnlyWhenAdGuardServesHTTPSOnAnotherPort(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name       string
+		encryption Encryption
+		want       string
+	}{
+		{"own HTTPS on 8443", Encryption{Enabled: true, ServerName: " Q.Example.Test ", PortHTTPS: 8443}, "https://q.example.test:8443/dns-query/" + id},
+		{"own HTTPS on 443", Encryption{Enabled: true, ServerName: "q.example.test", PortHTTPS: 443}, "https://q.example.test/dns-query/" + id},
+		{"encryption on, HTTPS off", Encryption{Enabled: true, ServerName: "q.example.test"}, "https://q.example.test/dns-query/" + id},
+		{"encryption off, port left", Encryption{ServerName: "q.example.test", PortHTTPS: 8443}, "https://q.example.test/dns-query/" + id},
+		{"no server name", Encryption{Enabled: true, PortHTTPS: 443}, ""},
+		{"blank server name", Encryption{ServerName: "  "}, ""},
+	} {
+		if got := tc.encryption.DoH(id); got != tc.want {
+			t.Errorf("%s: %q", tc.name, got)
 		}
 	}
 }
