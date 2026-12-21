@@ -3,150 +3,466 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Private DNS</title>
+<meta name="referrer" content="no-referrer">
+<title>dnsea</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header class="bar">
-<span class="brand">Private DNS</span>
-{{if .Email}}<span class="who">{{.Email}}</span>
-<form method="post" action="/auth/signout" class="signout"><button type="submit">Sign out</button></form>{{end}}
-</header>
-<main>
+<nav class="bar">
+<span class="brand">dnsea</span>
+{{if .Admin}}<a href="/admin">People</a>
+<a href="/admin/settings">Settings</a>
+<form method="post" action="/admin/logout" class="signout"><button type="submit" class="quiet">Sign Out</button></form>
+{{else if .Email}}<span class="who">{{.Email}}</span>
+<form method="post" action="/auth/signout" class="signout"><button type="submit" class="quiet">Sign Out</button></form>{{end}}
+</nav>
+<main class="{{if eq .View "admin"}}wide people{{else if eq .View "settings"}}wide settings{{else if and (eq .View "person") (eq .Status "active") .Address}}wide person{{else}}single{{end}}">
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 {{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
-{{if eq .Template "admin"}}{{template "admin" .}}{{else if eq .Template "message"}}{{template "message" .}}{{else}}{{template "person" .}}{{end}}
+{{template "body" .}}
 </main>
-</body>
+{{if .Admin}}<footer class="foot">dnsea {{.Version}}</footer>
+{{else if or (eq .View "signin") (eq .View "invite") (eq .View "message") (eq .View "person")}}<footer class="foot"><a href="/admin/login">Admin Sign-In</a></footer>
+{{end}}</body>
 </html>
 {{end}}
 
-{{define "message"}}
+{{define "body"}}{{end}}
+
+{{define "connect"}}
+<form method="post" action="/admin/settings/connect" class="form action">
+<label for="current-connect">Current Password</label>
+<input id="current-connect" name="current" type="password" required autocomplete="current-password">
+<label for="code-connect">Authenticator Code</label>
+<input id="code-connect" name="code" required autocomplete="one-time-code" maxlength="16" spellcheck="false">
+<p class="hint">Or one of your backup codes. Then sign in at your provider; every other session is signed out.</p>
+<button type="submit">Connect OIDC</button>
+</form>
+{{end}}
+
+{{define "view-message"}}
+<section class="card">
 <h1>{{.Heading}}</h1>
 <p>{{.Message}}</p>
-<p><a href="/auth/signin">Sign in again</a></p>
+<p class="actions start">{{if .Again}}<a class="button" href="{{.Again}}">Start Again</a>{{end}}{{if .Next}}<a class="button" href="{{.Next}}">{{.Back}}</a>{{else if ne .Again "/"}}<a class="button{{if .Again}} quiet{{end}}" href="/">Back to dnsea</a>{{end}}</p>
+</section>
 {{end}}
 
-{{define "own"}}
+{{define "view-signin"}}
+<section class="card">
+<h1>Sign In</h1>
+<p>A private DNS address for the people the admin invites.</p>
+{{if .HasProvider}}
+<form method="post" action="/auth/signin"><button type="submit">{{.Button}}</button></form>
+{{else}}
+<p class="note">Sign-in is not set up yet. Ask the admin.</p>
+{{end}}
+</section>
+{{end}}
+
+{{define "view-invite"}}
+<section class="card">
+<h1>You're Invited</h1>
+<p>Sign in to get your own DNS address for your devices.</p>
+<form method="post" action="/invite/{{.Code}}"><button type="submit">{{.Button}}</button></form>
+</section>
+{{end}}
+
+{{define "view-person"}}
+{{if eq .Status "active"}}
+<section class="card">
+<h1>Your DNS Address</h1>
 {{if .Address}}
-<div class="address">
-<code>{{.Address}}</code>
-<button type="button" data-copy="{{.Address}}">Copy</button>
+<div class="row">
+<code class="well">{{.Address}}</code>
+<button type="button" class="quiet" data-copy="{{.Address}}">Copy</button>
 </div>
+{{if .AddressQR}}<div class="qr">{{.AddressQR}}</div>{{end}}
 {{end}}
 {{if .Unavailable}}<p class="note">{{.Unavailable}}</p>{{end}}
-{{if .ClientID}}<p class="hint">Client ID <code>{{.ClientID}}</code> <button type="button" data-copy="{{.ClientID}}">Copy</button></p>{{end}}
-{{end}}
-
-{{define "setup"}}
-<section class="help">
-<h2>Set it up</h2>
-<ul>
-<li><strong>Chrome, Edge</strong>: Settings, Privacy and security, Security, Use secure DNS, custom; paste the address.</li>
-<li><strong>Firefox</strong>: Settings, Privacy &amp; Security, DNS over HTTPS, Max Protection, custom; paste the address.</li>
-{{if .PrivateDNS}}<li><strong>Android 9 or newer</strong>: Settings, Network &amp; internet, Private DNS, Private DNS provider hostname; enter <code>{{.PrivateDNS}}</code> <button type="button" data-copy="{{.PrivateDNS}}">Copy</button></li>{{end}}
-<li><strong>Phones</strong>: use a browser or an app that takes a DNS-over-HTTPS address.{{if not .PrivateDNS}} Android's Private DNS needs a DNS-over-TLS address, which this server does not offer.{{end}}</li>
-</ul>
+<p class="meta">Client ID <code>{{.ClientID}}</code> <button type="button" class="quiet small" data-copy="{{.ClientID}}">Copy</button></p>
+</section>
+{{if .Address}}
+<section class="card help">
+<h2>Set It Up</h2>
+<details class="device">
+<summary>Chrome and Edge</summary>
+<p>Settings, Privacy and security, Security, Use secure DNS, custom; paste the address.</p>
+</details>
+<details class="device">
+<summary>Firefox</summary>
+<p>Settings, Privacy &amp; Security, DNS over HTTPS, Max Protection, custom; paste the address.</p>
+</details>
+<details class="device">
+<summary>Android</summary>
+{{if .Hostname}}<p>Settings, Network, Private DNS, then enter this hostname.</p>
+<div class="row"><code class="well">{{.Hostname}}</code><button type="button" class="quiet" data-copy="{{.Hostname}}">Copy</button></div>
+<p class="note">This hostname carries your private address, so the network your phone is on can see it. The address in a browser is the private choice.</p>
+{{else}}<p>Use a browser or an app that takes a DNS-over-HTTPS address, and paste the address.</p>
+{{end}}</details>
+<details class="device">
+<summary>iPhone and iPad</summary>
+<p>Use an app that takes a DNS-over-HTTPS address, and paste the address.</p>
+</details>
 <p class="note">Every device of yours uses this one address. Lost a device or shared the address by mistake? Ask the admin for a new one.</p>
 {{if .LogNote}}<p class="note">The person who runs this server can see the names your devices look up.</p>{{end}}
 </section>
 {{end}}
-
-{{define "person"}}
-{{if eq .Status "approved"}}
-<h1>Your DNS address</h1>
-{{template "own" .}}
-<p>Need a new address? Ask the admin.</p>
-{{if .Address}}{{template "setup" .}}{{end}}
-{{else if eq .Status "denied"}}
-<h1>No access</h1>
-<p>The admin has not given you access. Ask them if this is a mistake.</p>
 {{else}}
-<h1>Waiting for approval</h1>
-<p>Thanks. Your request is with the admin. Your address shows here, and on your Pawl card, once it is approved.</p>
+<section class="card">
+<h1>No Access</h1>
+<p>The admin has not given you access. Ask them if this is a mistake.</p>
+</section>
 {{end}}
-{{if .NoAdmin}}<p class="note">No admin is set yet. To make this account the admin, set <code>ADMIN_SUBJECTS</code> to <code>{{.Sub}}</code> and restart the app.</p>{{end}}
 {{end}}
 
-{{define "admin"}}
-{{if .ClientID}}<h1>Your DNS address</h1>{{template "own" .}}{{end}}
-<h1>Requests</h1>
-{{if not .Waiting}}<p class="empty">No requests waiting.</p>{{end}}
-<ul class="list">
-{{range .Waiting}}
-<li class="item">
-<div class="row">
-<div class="what">
-<span class="name">{{.Email}}</span>
-{{if .Name}}<span class="owner">{{.Name}}</span>{{end}}
-<time datetime="{{.Requested.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Requested.UTC.Format "2 Jan 2006 15:04 UTC"}}</time>
-</div>
-<div class="actions">
-<form method="post" action="/admin/accounts/{{.ID}}/reject"><button type="submit">Reject</button></form>
-{{if .Legacy}}<form method="post" action="/admin/accounts/{{.ID}}/link"><input type="hidden" name="legacy" value="{{.Legacy}}"><button type="submit">Link to the old account</button></form>{{end}}
-<form method="post" action="/admin/accounts/{{.ID}}/approve"><button type="submit">Approve</button></form>
-</div>
-</div>
-</li>
+{{define "view-setup"}}
+<section class="card">
+<h1>Set Up the Admin</h1>
+<p>This account looks after dnsea: it invites people and changes their addresses.</p>
+<form method="post" action="/setup" class="form">
+<label for="code">Setup Code</label>
+<input id="code" name="code" required autocomplete="one-time-code" spellcheck="false">
+<p class="hint">It is in the app's log, on the line that starts with "setup code".</p>
+<label for="username">Username</label>
+<input id="username" name="username" required maxlength="32" autocomplete="username" spellcheck="false" value="{{.Username}}">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+<label for="again">Password Again</label>
+<input id="again" name="again" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+<p class="hint">At least 12 characters. A long phrase is easier to type and harder to guess.</p>
+<button type="submit">Next</button>
+</form>
+</section>
 {{end}}
-</ul>
-<h2>Accounts</h2>
-{{if not .Accounts}}<p class="empty">No accounts yet.</p>{{end}}
+
+{{define "view-authenticator"}}
+<section class="card">
+<h1>Add an Authenticator</h1>
+<p>Scan the code with an authenticator app, such as Google Authenticator, Aegis or 2FAS. On this phone, open it in the app instead.</p>
+{{if .QR}}<div class="qr">{{.QR}}</div>{{end}}
+<p><a href="{{.Link}}">Open in Authenticator</a></p>
+<p class="hint">Or type this key: <code class="key">{{.Key}}</code></p>
+<form method="post" action="{{.Action}}" class="form">
+<label for="code">Code from the App</label>
+<input id="code" name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="8">
+<button type="submit">Check Code</button>
+</form>
+</section>
+{{end}}
+
+{{define "view-codes"}}
+<section class="card">
+<h1>Backup Codes</h1>
+<p>Keep these somewhere safe, such as a password manager. Each one signs you in once instead of an authenticator code. They are shown only now.</p>
+<ul class="codes">
+{{range .Codes}}<li><code>{{.}}</code></li>
+{{end}}</ul>
+<p class="actions"><button type="button" class="quiet" data-copy="{{range .Codes}}{{.}}
+{{end}}">Copy All</button> <a class="button" href="{{.Next}}">Done</a></p>
+</section>
+{{end}}
+
+{{define "view-login"}}
+<section class="card">
+<h1>Admin Sign-In</h1>
+{{if .Local}}
+{{if .Account}}<form method="post" action="/admin/login/provider" class="form"><button type="submit">{{.Button}}</button></form>
+<p class="or">Or</p>
+{{end}}<form method="post" action="/admin/login" class="form">
+<label for="username">Username</label>
+<input id="username" name="username" required maxlength="32" autocomplete="username" spellcheck="false">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" required maxlength="128" autocomplete="current-password">
+<button type="submit"{{if .Account}} class="quiet"{{end}}>Next</button>
+</form>
+{{else}}
+<form method="post" action="/admin/login/provider" class="form"><button type="submit">{{.Button}}</button></form>
+{{end}}
+</section>
+{{end}}
+
+{{define "view-code"}}
+<section class="card">
+<h1>Admin Sign-In</h1>
+<form method="post" action="/admin/login/code" class="form">
+<label for="code">Authenticator Code</label>
+<input id="code" name="code" required autocomplete="one-time-code" maxlength="16" spellcheck="false">
+<p class="hint">Or one of your backup codes.</p>
+<button type="submit">Sign In</button>
+</form>
+</section>
+{{end}}
+
+{{define "view-admin"}}
+<section class="card">
+<h1>People</h1>
+{{if not .People}}<p class="empty">Nobody yet. Make an invite to add someone.</p>{{else}}
 <ul class="list">
-{{range .Accounts}}
+{{range .People}}
 <li class="item">
 <div class="row">
-<div class="what">
-<span class="name">{{.Email}}</span>
-<span class="status status-{{.Status}}">{{.Label}}</span>
+<div class="what stack">
+<span class="name">{{if .Name}}{{.Name}}{{else}}{{.Email}}{{end}}</span>
+<span class="sub">{{if and .Name .Email}}<span>{{.Email}}</span>{{end}}{{if .Note}}<span>{{.Note}}</span>{{end}}<span>{{if eq .Status "active"}}Active{{else}}<span class="status">Revoked</span>{{end}}</span><span>Joined <time data-local datetime="{{.Joined.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Joined.UTC.Format "2 Jan 2006"}}</time></span></span>
 </div>
 <details class="menu">
-<summary aria-label="{{.Email}} actions">⋯</summary>
+<summary aria-label="Actions for {{if .Name}}{{.Name}}{{if .Email}}, {{.Email}}{{end}}{{else}}{{.Email}}{{end}}">⋯</summary>
 <div class="menu-items">
-{{if eq .Status "approved"}}<button type="button" data-open="renew-{{.ID}}">New address…</button>{{end}}
+{{if eq .Status "active"}}<button type="button" data-open="renew-{{.ID}}">New Address…</button>
 <button type="button" data-open="revoke-{{.ID}}">Revoke…</button>
+{{else}}<button type="button" data-open="remove-{{.ID}}">Remove…</button>{{end}}
 </div>
 </details>
 </div>
+{{if eq .Status "active"}}
 <dialog id="renew-{{.ID}}">
-<form method="post" action="/admin/accounts/{{.ID}}/renew">
-<h2>New address for {{.Email}}?</h2>
+<form method="post" action="/admin/people/{{.ID}}/renew">
+<h2>New Address?</h2>
 <p>The current address stops working as soon as the new one is made. Every device of theirs needs the new one.</p>
-<div class="actions">
-<button type="button" data-close>Cancel</button>
-<button type="submit">Make new address</button>
-</div>
+<div class="actions"><button type="button" class="quiet" data-close>Cancel</button><button type="submit">Make New Address</button></div>
 </form>
 </dialog>
 <dialog id="revoke-{{.ID}}">
-<form method="post" action="/admin/accounts/{{.ID}}/revoke">
-<h2>Revoke {{.Email}}?</h2>
-<p>Their address stops working at once. You can approve them again later; they get a new address then.</p>
-<div class="actions">
-<button type="button" data-close>Cancel</button>
-<button type="submit" class="danger">Revoke</button>
-</div>
+<form method="post" action="/admin/people/{{.ID}}/revoke">
+<h2>Revoke Access?</h2>
+<p>Their address stops working at once. A new invite brings them back with a new address.</p>
+<div class="actions"><button type="button" class="quiet" data-close>Cancel</button><button type="submit" class="danger">Revoke</button></div>
 </form>
 </dialog>
+{{else}}
+<dialog id="remove-{{.ID}}">
+<form method="post" action="/admin/people/{{.ID}}/remove">
+<h2>Remove Them?</h2>
+<p>They leave this list. A new invite still brings them back.</p>
+<div class="actions"><button type="button" class="quiet" data-close>Cancel</button><button type="submit" class="danger">Remove</button></div>
+</form>
+</dialog>
+{{end}}
 </li>
 {{end}}
 </ul>
-{{if .Denied}}
-<h2>No access</h2>
+{{end}}
+</section>
+
+<section class="card">
+<h2>Invites</h2>
+{{if .NewLink}}
+<div class="notice" role="status">
+<p>Send this link to them. It works once, until it expires, and is shown only now.</p>
+<div class="row"><code class="well">{{.NewLink}}</code><button type="button" class="quiet" data-copy="{{.NewLink}}">Copy</button><button type="button" class="quiet" data-share="{{.NewLink}}" hidden>Share</button></div>
+{{if .LinkQR}}<div class="qr">{{.LinkQR}}</div>{{end}}
+</div>
+{{end}}
+<details class="fold"{{if or .InviteOpen .NewLink}} open{{end}}>
+<summary>New Invite</summary>
+<form method="post" action="/admin/invites" class="form">
+<label for="note">Who Is It For</label>
+<input id="note" name="note" maxlength="40" placeholder="Optional, such as Mum">
+<label for="email">Email</label>
+<input id="email" name="email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="Optional">
+<p class="hint">With an email, only the account with that verified address can use the invite.</p>
+<fieldset class="segments">
+<legend>Lasts</legend>
+<div class="segmented">
+<label><input type="radio" name="lasts" value="1h"><span>1 Hour</span></label>
+<label><input type="radio" name="lasts" value="24h" checked><span>24 Hours</span></label>
+<label><input type="radio" name="lasts" value="72h"><span>3 Days</span></label>
+</div>
+</fieldset>
+<button type="submit">New Invite</button>
+</form>
+</details>
+{{if .Invites}}
 <ul class="list">
-{{range .Denied}}
+{{range .Invites}}
 <li class="item">
 <div class="row">
 <div class="what">
-<span class="name">{{.Email}}</span>
+<span class="name">{{if .Note}}{{.Note}}{{else}}Invite{{end}}</span>
+{{if .Email}}<span class="pill">For {{.Email}}</span>{{end}}
+<time datetime="{{.Expires.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Left}}</time>
 </div>
-<div class="actions">
-<form method="post" action="/admin/accounts/{{.ID}}/approve"><button type="submit">Approve</button></form>
+<details class="menu">
+<summary aria-label="Actions for this invite">⋯</summary>
+<div class="menu-items">
+<form method="post" action="/admin/invites/{{.ID}}/cancel"><button type="submit">Cancel Invite</button></form>
 </div>
+</details>
 </div>
 </li>
 {{end}}
 </ul>
+{{else}}<p class="empty">No open invites.</p>
 {{end}}
+</section>
+{{end}}
+
+{{define "view-settings"}}
+<h1>Settings</h1>
+<nav class="contents" aria-label="Contents">
+<a href="#status">Status</a>
+<a href="#provider">Provider</a>
+<a href="#admin-sign-in">Admin Sign-In</a>
+<a href="#password">Password</a>
+<a href="#authenticator">Authenticator</a>
+<a href="#backup-codes">Backup Codes</a>
+<a href="#sessions">Sessions</a>
+</nav>
+
+<section class="card" id="status">
+<h2>Status</h2>
+<p class="health"><span class="dot{{if .AdGuardDown}} down{{end}}"></span>{{if .AdGuardDown}}AdGuard Not Answering{{else}}AdGuard Connected{{end}}</p>
+{{if .AdGuardProblem}}<p class="problem">AdGuard: {{.AdGuardProblem}}</p>
+{{else}}<p>Addresses look like <code>{{.Example}}</code></p>
+<p>Server Name <code>{{.ServerName}}</code></p>{{end}}
+</section>
+
+<section class="card" id="provider">
+<h2>Provider</h2>
+<p class="hint">Register this app with your OpenID Connect provider, with this return address:</p>
+<div class="row"><code class="well">{{.Redirect}}</code><button type="button" class="quiet" data-copy="{{.Redirect}}">Copy</button></div>
+<p class="hint">To end sessions here when someone signs out at the provider, also register this back-channel logout address. It is optional.</p>
+<div class="row"><code class="well">{{.Backchannel}}</code><button type="button" class="quiet" data-copy="{{.Backchannel}}">Copy</button></div>
+{{if .NoBackchannel}}<p class="note">This provider does not say it supports back-channel logout.</p>{{end}}
+<form method="post" action="/admin/settings/provider" class="form">
+<label for="issuer">Issuer</label>
+<input id="issuer" name="issuer" type="url" required placeholder="https://id.example.com" value="{{.Provider.Issuer}}" spellcheck="false">
+<label for="client_id">Client ID</label>
+<input id="client_id" name="client_id" required value="{{.Provider.ClientID}}" autocomplete="off" spellcheck="false">
+<label for="client_secret">Client Secret</label>
+<input id="client_secret" name="client_secret" type="password" autocomplete="off" {{if not .HasSecret}}required{{end}} placeholder="{{if .HasSecret}}Saved; leave empty to keep it{{end}}">
+{{if .HasSecret}}<p class="hint">A new issuer or client ID needs its secret again.</p>{{end}}
+<label for="name">Name on the Button</label>
+<input id="name" name="name" maxlength="30" placeholder="Such as Pocket ID" value="{{.Provider.Name}}">
+{{if .Provider.Issuer}}<p class="note">People who joined through another issuer keep their addresses, but need a new invite to sign in again.</p>{{end}}
+{{if and .Account .Local}}<p class="note">Changing the issuer or client ID removes the link. Connect OIDC again afterwards.</p>{{end}}
+{{if not .Local}}<p class="note">While local sign-in is off, a new issuer, client ID or secret waits until you connect OIDC to it.</p>{{end}}
+<button type="submit">Save</button>
+</form>
+{{if .Pending}}
+<p class="pending">A change to <code>{{.Pending.Issuer}}</code> with client ID <code>{{.Pending.ClientID}}</code> is waiting. Connect OIDC to finish this change.</p>
+{{template "connect"}}
+<form method="post" action="/admin/settings/pending/discard" class="form"><button type="submit" class="quiet">Discard</button></form>
+{{end}}
+</section>
+
+<section class="card" id="admin-sign-in">
+<h2>Admin Sign-In</h2>
+{{if .Provider.Issuer}}
+<p class="state">In Use: <strong>{{.SignIn}}</strong></p>
+{{if .ForceLocal}}<p class="note">Local sign-in is on because LOCAL_SIGN_IN is set; remove it when you are back in.</p>{{end}}
+{{if .Account}}
+<p>The admin can sign in through the provider. <span class="pill">Linked <time data-local datetime="{{.Account.Linked.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Account.Linked.UTC.Format "2 Jan 2006"}}</time></span></p>
+{{if .Local}}
+<form method="post" action="/admin/settings/disconnect" class="form action">
+<label for="current-disconnect">Current Password</label>
+<input id="current-disconnect" name="current" type="password" required autocomplete="current-password">
+<p class="hint">The provider account stops signing in as the admin, and every other session is signed out.</p>
+<button type="submit" class="danger">Disconnect OIDC</button>
+</form>
+{{end}}
+{{else}}
+<p>Not linked. Connect OIDC to let your provider account sign in as the admin.</p>
+{{end}}
+{{if and (not .Pending) (not .Account)}}
+{{template "connect"}}
+{{end}}
+{{if and .Account (not .LocalOff)}}
+{{if .Fresh}}
+<form method="post" action="/admin/settings/local-off" class="form action">
+<label for="current-local">Current Password</label>
+<input id="current-local" name="current" type="password" required autocomplete="current-password">
+<p class="hint">From then on the admin signs in only through the provider, and every other session is signed out.</p>
+<button type="submit" class="danger">Turn Off Local Sign-In</button>
+</form>
+{{else}}
+<form method="post" action="/admin/settings/fresh" class="form action">
+<p class="hint">First sign in again at your provider. Then confirm with your password.</p>
+<button type="submit" class="quiet">Turn Off Local Sign-In</button>
+</form>
+{{end}}
+{{else if .LocalOff}}
+{{if .ForceLocal}}
+<form method="post" action="/admin/settings/local-on" class="form action">
+<label for="current-local">Current Password</label>
+<input id="current-local" name="current" type="password" required autocomplete="current-password">
+<label for="code-local">Authenticator Code</label>
+<input id="code-local" name="code" required autocomplete="one-time-code" maxlength="16" spellcheck="false">
+<p class="hint">Or one of your backup codes. Every other session is signed out.</p>
+<button type="submit">Turn On Local Sign-In</button>
+</form>
+{{else if .Fresh}}
+<form method="post" action="/admin/settings/local-on" class="form action">
+<label for="current-local">Current Password</label>
+<input id="current-local" name="current" type="password" required autocomplete="current-password">
+<p class="hint">Username and password sign in again, and every other session is signed out.</p>
+<button type="submit">Turn On Local Sign-In</button>
+</form>
+{{else if .Account}}
+<form method="post" action="/admin/settings/fresh" class="form action">
+<p class="hint">First sign in again at your provider. Then confirm with your password.</p>
+<button type="submit" class="quiet">Turn On Local Sign-In</button>
+</form>
+{{end}}
+{{end}}
+{{else}}
+<p class="hint">Save a provider first.</p>
+{{end}}
+</section>
+
+<section class="card" id="password">
+<h2>Password</h2>
+<form method="post" action="/admin/settings/password" class="form">
+<label for="current-password">Current Password</label>
+<input id="current-password" name="current" type="password" required autocomplete="current-password">
+<label for="new-password">New Password</label>
+<input id="new-password" name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+<label for="again">New Password Again</label>
+<input id="again" name="again" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+<label for="code-password">Authenticator Code</label>
+<input id="code-password" name="code" required autocomplete="one-time-code" maxlength="16" spellcheck="false">
+<p class="hint">Or one of your backup codes. Every other session is signed out.</p>
+<button type="submit">Change Password</button>
+</form>
+</section>
+
+<section class="card" id="authenticator">
+<h2>Authenticator</h2>
+<form method="post" action="/admin/settings/authenticator" class="form">
+<label for="current-totp">Current Password</label>
+<input id="current-totp" name="current" type="password" required autocomplete="current-password">
+<label for="code-totp">Authenticator Code</label>
+<input id="code-totp" name="code" required autocomplete="one-time-code" maxlength="16" spellcheck="false">
+<p class="hint">Or one of your backup codes. The old authenticator stops working once the new one is checked.</p>
+<button type="submit">New Authenticator</button>
+</form>
+</section>
+
+<section class="card" id="backup-codes">
+<h2>Backup Codes</h2>
+<form method="post" action="/admin/settings/backup" class="form">
+<label for="current-backup">Current Password</label>
+<input id="current-backup" name="current" type="password" required autocomplete="current-password">
+<label for="code-backup">Authenticator Code</label>
+<input id="code-backup" name="code" required autocomplete="one-time-code" maxlength="16" spellcheck="false">
+<p class="hint">Or one of your backup codes. Your old backup codes stop working.</p>
+<button type="submit">New Backup Codes</button>
+</form>
+</section>
+
+<section class="card" id="sessions">
+<h2>Sessions</h2>
+<form method="post" action="/admin/settings/signout">
+<p class="hint">Signs the admin out on every browser, this one too.</p>
+<dialog id="signout-everywhere">
+<h2>Sign Out Everywhere?</h2>
+<p>Signs the admin out on every browser, this one too.</p>
+<div class="actions"><button type="button" class="quiet" data-close>Cancel</button><button type="submit" class="danger">Sign Out Everywhere</button></div>
+</dialog>
+<p><button type="submit" class="danger" data-confirm="signout-everywhere">Sign Out Everywhere</button></p>
+</form>
+</section>
 {{end}}

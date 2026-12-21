@@ -27,8 +27,8 @@ jobs:
         run: go test ./...
       - name: Build
         run: |
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/amd64 ./cmd/adns-enroll
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/arm64 ./cmd/adns-enroll
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/amd64 ./cmd/dnsea
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/arm64 ./cmd/dnsea
       - name: Image
         run: |
           docker buildx create --use
