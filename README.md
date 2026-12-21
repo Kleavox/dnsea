@@ -36,9 +36,7 @@ The address is AdGuard's own: every page asks AdGuard's encryption settings
 `https://<server name>/dns-query/<ClientID>`. A port is added only when AdGuard
 serves HTTPS itself on a port other than 443. With AdGuard behind a reverse
 proxy and its encryption off, set `tls.server_name` in `AdGuardHome.yaml`
-(with AdGuard stopped); the app takes it from AdGuard's answer. Whether AdGuard
-returns the server name while its encryption is off has not been confirmed
-against a running AdGuard. Without a server name, or with AdGuard not
+(with AdGuard stopped); the app takes it from AdGuard's answer. Without a server name, or with AdGuard not
 answering, the page says why and shows the ClientID alone, and Settings shows
 the same problem under Status.
 
@@ -99,7 +97,7 @@ does not open with the key it was given.
 
 | Variable | Meaning |
 | --- | --- |
-| `ADGUARD_URL` | AdGuard Home's address, e.g. `http://host.docker.internal:3000` |
+| `ADGUARD_URL` | AdGuard Home's address, e.g. `http://adguard:3000` |
 | `ADGUARD_USERNAME`, `ADGUARD_PASSWORD` | an AdGuard user for this app |
 | `ENCRYPTION_KEY` | 32 random bytes in base64: `openssl rand -base64 32` |
 | `PUBLIC_ORIGIN` | this app's own address, e.g. `https://dns.example.com` (https, no path) |
@@ -266,7 +264,7 @@ touching yours. Make a bcrypt hash (the command asks for the password, so it
 stays out of your shell history):
 
 ```sh
-htpasswd -nB enroll
+htpasswd -nB dnsea
 ```
 
 Add it under `users:` in `AdGuardHome.yaml` and restart AdGuard Home:
@@ -275,7 +273,7 @@ Add it under `users:` in `AdGuardHome.yaml` and restart AdGuard Home:
 users:
   - name: admin
     password: $2y$10$…
-  - name: enroll
+  - name: dnsea
     password: $2y$05$…
 ```
 
@@ -283,10 +281,8 @@ users:
 
 One container, Go standard library only, pages rendered on the server. It
 runs as a non-root user with a read-only root filesystem; only `/data` is
-written. It needs to reach AdGuard's web port and your OpenID Connect
+written. It needs to reach AdGuard's web interface and your OpenID Connect
 provider, and nothing else.
-
-A compose file with AdGuard on the host network and Caddy in front:
 
 ```yaml
 services:
@@ -298,70 +294,38 @@ services:
     security_opt: [no-new-privileges:true]
     ports:
       - 127.0.0.1:8080:8080
-    extra_hosts:
-      - host.docker.internal:host-gateway
     environment:
-      ADGUARD_URL: http://host.docker.internal:3000
-      ADGUARD_USERNAME: enroll
+      ADGUARD_URL: http://adguard:3000
+      ADGUARD_USERNAME: dnsea
       ADGUARD_PASSWORD: ${ADGUARD_PASSWORD}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}
       PUBLIC_ORIGIN: https://dns.example.com
-      TRUSTED_PROXIES: 172.30.53.1
     volumes:
       - data:/data
-    networks: [dnsea]
-
-networks:
-  dnsea:
-    ipam:
-      config:
-        - subnet: 172.30.53.0/24
 
 volumes:
   data:
 ```
 
-The fixed subnet makes two things exact: the proxy's address as the app sees
-it (the network's gateway, `172.30.53.1`), and the firewall rule that lets the
-app reach AdGuard's port on the host. With ufw:
+Set `ADGUARD_URL` to the address where the container reaches AdGuard's web
+interface. Put a reverse proxy that serves HTTPS for `PUBLIC_ORIGIN` in front
+of port 8080, and set `TRUSTED_PROXIES` to the address the proxy connects from,
+as the container sees it.
 
-```sh
-sudo ufw allow from 172.30.53.0/24 to any port 3000 proto tcp
-```
+### Behind more than one proxy
 
-The Caddy site:
-
-```
-dns.example.com {
-	reverse_proxy 127.0.0.1:8080
-}
-```
-
-### Behind Cloudflare
-
-The failure limit counts per visitor address (an IPv6 visitor per /64), so
-the app has to see the visitor's address, not the proxy's. It reads
+The failure limit counts per visitor address (an IPv6 visitor per /64), so the
+app has to see the visitor's address, not a proxy's. It reads
 `X-Forwarded-For` from the right: it skips every hop that is in
-`TRUSTED_PROXIES` and takes the first one that is not. A value a visitor
-forges lies to the left of the real one and is never reached.
+`TRUSTED_PROXIES` and takes the first one that is not. A value a visitor forges
+lies to the left of the real one and is never reached.
 
-- **Caddy alone** sets `X-Forwarded-For` to the visitor. `TRUSTED_PROXIES` is
-  Caddy's address as the container sees it (the gateway above).
-- **Cloudflare in front of Caddy** adds a hop. By default Caddy does not
-  trust Cloudflare, so it replaces the header with the address of the
-  Cloudflare server that connected, and failures are counted per Cloudflare
-  address: ten failures from anyone behind the same one lock the others behind
-  it out of the admin sign-in. To get the visitor, do both:
-  1. In Caddy, add Cloudflare's ranges to `trusted_proxies` (the global
-     `servers` option; Caddy has no built-in Cloudflare list, so you write the
-     ranges or add a module) so that Caddy keeps Cloudflare's header and
-     appends to it. Check your Caddy version's documentation for how it
-     treats the header of a trusted client.
-  2. In dnsea, list Caddy's address and Cloudflare's ranges in
-     `TRUSTED_PROXIES`, so that the app skips Cloudflare's hop as well.
-
-Cloudflare publishes its ranges at <https://www.cloudflare.com/ips/>. They
-change rarely, and the lists in both places need to follow them.
+With a CDN in front of your reverse proxy, there is one more hop. Make your
+reverse proxy trust the CDN's address ranges, so that it keeps the CDN's
+`X-Forwarded-For` and adds to it, and list the CDN's ranges in
+`TRUSTED_PROXIES` too. Otherwise every failure counts against the CDN server
+that connected, and ten failures from anyone behind it lock the others out of
+the admin sign-in.
 
 ## Development
 

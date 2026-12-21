@@ -13,8 +13,8 @@ var key = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
 
 func env(values map[string]string) func(string) string {
 	full := map[string]string{
-		"ADGUARD_URL":      "http://host.docker.internal:3000",
-		"ADGUARD_USERNAME": "enroll",
+		"ADGUARD_URL":      "http://adguard:3000",
+		"ADGUARD_USERNAME": "dnsea",
 		"ADGUARD_PASSWORD": "pw",
 		"ENCRYPTION_KEY":   key,
 		"PUBLIC_ORIGIN":    "https://dns.example/",

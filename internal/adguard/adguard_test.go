@@ -38,7 +38,7 @@ func (f *fake) server(t *testing.T) *Client {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
-		if user, pass, ok := r.BasicAuth(); !ok || user != "enroll" || pass != "secret" {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "dnsea" || pass != "secret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -79,7 +79,7 @@ func (f *fake) server(t *testing.T) *Client {
 		}
 	}))
 	t.Cleanup(server.Close)
-	return New(server.URL, "enroll", "secret", server.Client())
+	return New(server.URL, "dnsea", "secret", server.Client())
 }
 
 func (f *fake) allowed() []string {
@@ -308,7 +308,7 @@ func TestAFailureSaysWhereWithoutTheBodyOfSecrets(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "access/set") || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err %v", err)
 	}
-	wrong := New(strings.TrimSuffix(api.base, "/"), "enroll", "wrong", nil)
+	wrong := New(strings.TrimSuffix(api.base, "/"), "dnsea", "wrong", nil)
 	if _, err := wrong.Clients(context.Background()); err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "wrong") {
 		t.Fatalf("err %v", err)
 	}
