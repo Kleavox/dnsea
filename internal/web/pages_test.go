@@ -92,7 +92,7 @@ func TestTheSetupStepsFoldPerDevice(t *testing.T) {
 const privateDNSWarning = `<p class="note">This hostname carries your private address, so the network your phone is on can see it. The address in a browser is the private choice.</p>`
 
 func dotReady() adguard.Encryption {
-	return adguard.Encryption{Enabled: true, ServerName: "Q.Example", PortHTTPS: 443, PortDNSOverTLS: 853, DNSNames: []string{"q.example", "*.q.example"}, ValidChain: true, NotAfter: "2027-03-01T00:00:00Z"}
+	return adguard.Encryption{Enabled: true, ServerName: "Q.Example", PortHTTPS: 443, PortDNSOverTLS: 853, DNSNames: []string{"dns.example", "*.q.example"}, ValidChain: true, NotAfter: "2027-03-01T00:00:00Z"}
 }
 
 func TestAndroidGetsAHostnameOnlyWhenAdGuardServesDoT(t *testing.T) {
@@ -116,7 +116,7 @@ func TestAndroidGetsAHostnameOnlyWhenAdGuardServesDoT(t *testing.T) {
 		"encryption off":      func(e *adguard.Encryption) { e.Enabled = false },
 		"DoT off":             func(e *adguard.Encryption) { e.PortDNSOverTLS = 0 },
 		"DoT on another port": func(e *adguard.Encryption) { e.PortDNSOverTLS = 8853 },
-		"no wildcard name":    func(e *adguard.Encryption) { e.DNSNames = []string{"q.example"} },
+		"no wildcard name":    func(e *adguard.Encryption) { e.DNSNames = []string{"dns.example"} },
 		"an unverified chain": func(e *adguard.Encryption) { e.ValidChain = false },
 		"an expired cert":     func(e *adguard.Encryption) { e.NotAfter = "2026-12-04T09:00:00Z" },
 		"no expiry":           func(e *adguard.Encryption) { e.NotAfter = "" },
@@ -198,7 +198,7 @@ func TestTheLoginPutsTheProviderFirstWhenLinked(t *testing.T) {
 	a.connect(key)
 	signOut(a)
 	body := a.get("/admin/login").Body.String()
-	provider := strings.Index(body, `<form method="post" action="/admin/login/provider" class="form"><button type="submit">Sign In with Pawl</button></form>`)
+	provider := strings.Index(body, `<form method="post" action="/admin/login/provider" class="form"><button type="submit">Sign In with Acme</button></form>`)
 	or := strings.Index(body, `<p class="or">Or</p>`)
 	form := strings.Index(body, `<form method="post" action="/admin/login" class="form">`)
 	if provider < 0 || or < provider || form < or {
@@ -219,7 +219,7 @@ func TestTheInviteFormFoldsWhenThereAreInvites(t *testing.T) {
 		t.Fatalf("not folded: %s", page)
 	}
 	lacks(t, page, opened)
-	has(t, a.post("/admin/invites", "email", "ibu@gmail"), http.StatusBadRequest, opened)
+	has(t, a.post("/admin/invites", "email", "iris@gmail"), http.StatusBadRequest, opened)
 	has(t, a.post("/admin/invites", "lasts", "bogus"), http.StatusBadRequest, opened)
 }
 
@@ -229,8 +229,8 @@ func TestEveryPersonRowHasOneLayout(t *testing.T) {
 	join(t, a)
 	joined := `<span>Joined <time data-local datetime="2026-12-04T09:01:00Z">4 Dec 2026</time></span>`
 	has(t, a.get("/admin"), http.StatusOK,
-		`<div class="what stack">`+"\n"+`<span class="name">Budi</span>`+"\n"+`<span class="sub"><span>budi@example.com</span><span>Mum</span><span>Active</span>`+joined+`</span>`,
-		`aria-label="Actions for Budi, budi@example.com"`,
+		`<div class="what stack">`+"\n"+`<span class="name">Alice</span>`+"\n"+`<span class="sub"><span>alice@example.com</span><span>Mum</span><span>Active</span>`+joined+`</span>`,
+		`aria-label="Actions for Alice, alice@example.com"`,
 	)
 	css, _ := static.ReadFile("static/app.css")
 	if !strings.Contains(string(css), ".sub > span::before {") || strings.Contains(string(css), ".sub > :not(:last-child)::after") {
@@ -243,8 +243,8 @@ func TestEveryPersonRowHasOneLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	has(t, a.get("/admin"), http.StatusOK,
-		`<span class="name">budi@example.com</span>`+"\n"+`<span class="sub"><span>Active</span>`+joined+`</span>`,
-		`aria-label="Actions for budi@example.com"`,
+		`<span class="name">alice@example.com</span>`+"\n"+`<span class="sub"><span>Active</span>`+joined+`</span>`,
+		`aria-label="Actions for alice@example.com"`,
 	)
 }
 

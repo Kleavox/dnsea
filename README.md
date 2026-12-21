@@ -7,15 +7,13 @@ nobody has to remember a long ClientID. AdGuard has the pieces (clients with
 ClientIDs, Allowed clients) but no way for people to ask and be let in; this
 app is that part. It talks to AdGuard only through AdGuard's HTTP API.
 
-dnsea was called adns-enroll before 0.1.0.
-
 - **The admin** is the app's own account: a username, a password and an
   authenticator app, with backup codes. The admin invites people, gives them
   a new address, and revokes them. The admin can also be moved to the sign-in
   provider, and local sign-in turned off (see "Moving the admin to the
   provider").
 - **People** sign in through any OpenID Connect provider the admin sets in the
-  app (Pawl, Pocket ID, Authentik, Google…). Only someone who comes through an
+  app (Pocket ID, Authentik, Keycloak, Google…). Only someone who comes through an
   invite link gets an address; anyone else is told they have not been invited,
   and nothing about them is kept.
 - **An invite** works once, for 1 hour, 24 hours or 3 days (24 hours by
@@ -119,11 +117,6 @@ return address.
 Without `TRUSTED_PROXIES` the app counts failed sign-ins per connecting
 address, and behind a proxy that address is always the proxy's: still safe, but
 a stranger could keep the admin out for 15 minutes.
-
-`PAWL_ISSUER`, `PAWL_CLIENT_ID`, `PAWL_CLIENT_SECRET`, `ADMIN_SUBJECTS`,
-`ADMIN_EMAILS`, `ACCESS_TEAM`, `ACCESS_AUD`, `DOH_HOST`, `SESSION_KEY` and
-`CARD_ADGUARD_TIMEOUT` are no longer read; the log says so, and why, when they
-are still set.
 
 ## First start
 

@@ -71,16 +71,6 @@ func TestAURLSafeKeyIsAccepted(t *testing.T) {
 	}
 }
 
-func TestSettingsNoLongerReadAreNamedWithWhy(t *testing.T) {
-	c, _ := load(env(map[string]string{"PAWL_ISSUER": "https://paw.example", "ADMIN_SUBJECTS": "abc", "DOH_HOST": "x", "SESSION_KEY": "k", "CARD_ADGUARD_TIMEOUT": "4s"}))
-	if len(c.Retired) != 5 || !strings.Contains(strings.Join(c.Retired, "\n"), "ADMIN_SUBJECTS is no longer read") {
-		t.Fatalf("got %v", c.Retired)
-	}
-	if strings.Contains(strings.Join(c.Retired, "\n"), "abc") {
-		t.Fatal("a value was shown")
-	}
-}
-
 func TestLocalSignInVariable(t *testing.T) {
 	if c, problems := load(env(map[string]string{"LOCAL_SIGN_IN": "true"})); len(problems) != 0 || !c.ForceLocal {
 		t.Fatalf("true: %v %v", c.ForceLocal, problems)

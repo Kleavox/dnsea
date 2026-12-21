@@ -336,7 +336,7 @@
 <input id="client_secret" name="client_secret" type="password" autocomplete="off" {{if not .HasSecret}}required{{end}} placeholder="{{if .HasSecret}}Saved; leave empty to keep it{{end}}">
 {{if .HasSecret}}<p class="hint">A new issuer or client ID needs its secret again.</p>{{end}}
 <label for="name">Name on the Button</label>
-<input id="name" name="name" maxlength="30" placeholder="Such as Pawl" value="{{.Provider.Name}}">
+<input id="name" name="name" maxlength="30" placeholder="Such as Pocket ID" value="{{.Provider.Name}}">
 {{if .Provider.Issuer}}<p class="note">People who joined through another issuer keep their addresses, but need a new invite to sign in again.</p>{{end}}
 {{if and .Account .Local}}<p class="note">Changing the issuer or client ID removes the link. Connect OIDC again afterwards.</p>{{end}}
 {{if not .Local}}<p class="note">While local sign-in is off, a new issuer, client ID or secret waits until you connect OIDC to it.</p>{{end}}

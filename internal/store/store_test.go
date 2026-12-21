@@ -82,14 +82,14 @@ func TestAnotherKeyIsRefusedAndTheFileIsLeftAlone(t *testing.T) {
 	}
 }
 
-func TestAFileSealedUnderTheOldLabelDoesNotOpen(t *testing.T) {
+func TestAFileSealedUnderAnotherLabelDoesNotOpen(t *testing.T) {
 	dir := t.TempDir()
-	box, err := seal.New(seal.Derive(key(1), "adns-enroll state"))
+	box, err := seal.New(seal.Derive(key(1), "another state"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, File)
-	if err := os.WriteFile(path, box.Seal([]byte(`{"people":[]}`), []byte("adns-enroll state v1")), 0o600); err != nil {
+	if err := os.WriteFile(path, box.Seal([]byte(`{"people":[]}`), []byte("another state v1")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
@@ -170,7 +170,7 @@ func TestEndedStartsEmptyAndTheNewFieldsSurviveTheFile(t *testing.T) {
 	err = s.Update(func(state *State) error {
 		state.Admin = &Admin{Username: "root", Link: &Identity{Issuer: "https://id.example", Sub: "s1", Linked: at}, LocalOff: true}
 		state.Pending = &Provider{Issuer: "https://next.example"}
-		state.Invites = append(state.Invites, Invite{ID: "i1", Email: "ibu@gmail.com"})
+		state.Invites = append(state.Invites, Invite{ID: "i1", Email: "iris@gmail.com"})
 		state.Ended = append(state.Ended, Ended{Issuer: "https://id.example", Sub: "s1", SID: "sid1", At: at})
 		return nil
 	})
@@ -181,7 +181,7 @@ func TestEndedStartsEmptyAndTheNewFieldsSurviveTheFile(t *testing.T) {
 	if err != nil || state.Admin.Link == nil || *state.Admin.Link != (Identity{Issuer: "https://id.example", Sub: "s1", Linked: at}) || !state.Admin.LocalOff {
 		t.Fatalf("admin %+v, %v", state.Admin, err)
 	}
-	if state.Pending == nil || state.Pending.Issuer != "https://next.example" || state.Invites[0].Email != "ibu@gmail.com" {
+	if state.Pending == nil || state.Pending.Issuer != "https://next.example" || state.Invites[0].Email != "iris@gmail.com" {
 		t.Fatalf("got %+v", state)
 	}
 	if len(state.Ended) != 1 || state.Ended[0] != (Ended{Issuer: "https://id.example", Sub: "s1", SID: "sid1", At: at}) {

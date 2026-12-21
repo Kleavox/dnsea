@@ -135,8 +135,8 @@ func newApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	cookies, _ := seal.New(seal.Derive(key, "cookie"))
-	a := &app{t: t, dir: dir, dns: &dns{clients: map[string][]string{}, allowed: []string{"100.64.0.0/10"}, encryption: adguard.Encryption{ServerName: "q.example"}, logged: true}, jar: map[string]string{}, now: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), from: "192.0.2.10:5000"}
-	a.provider = &provider{person: oidc.Person{Sub: "sub-budi", Email: "budi@example.com", Name: "Budi"}}
+	a := &app{t: t, dir: dir, dns: &dns{clients: map[string][]string{}, allowed: []string{"198.51.100.0/24"}, encryption: adguard.Encryption{ServerName: "q.example"}, logged: true}, jar: map[string]string{}, now: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), from: "192.0.2.10:5000"}
+	a.provider = &provider{person: oidc.Person{Sub: "sub-alice", Email: "alice@example.com", Name: "Alice"}}
 	now := func() time.Time { return a.now }
 	service := &enroll.Service{Store: saved, DNS: a.dns, Now: now}
 	saved.Tidy = service.Tidy
@@ -269,7 +269,7 @@ func (a *app) setUp() (key []byte, backup []string) {
 
 func (a *app) provide() {
 	a.t.Helper()
-	r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s1", "name", "Pawl")
+	r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s1", "name", "Acme")
 	if r.Code != http.StatusSeeOther {
 		a.t.Fatalf("provider: %d %s", r.Code, r.Body.String())
 	}
@@ -375,7 +375,7 @@ func TestCookiesAreNamedDnsea(t *testing.T) {
 		t.Fatalf("no admin cookie in %v", a.jar)
 	}
 	for name := range a.jar {
-		if strings.Contains(name, "adns") {
+		if !strings.HasPrefix(name, "__Host-dnsea-") {
 			t.Fatalf("cookie %s", name)
 		}
 	}
@@ -579,18 +579,18 @@ func TestTheInviteFormTakesALockAndADuration(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
 	has(t, a.post("/admin/invites", "note", "plain"), http.StatusOK, origin+"/invite/")
-	has(t, a.post("/admin/invites", "email", " Ibu@Gmail.com ", "lasts", "72h"), http.StatusOK, origin+"/invite/")
+	has(t, a.post("/admin/invites", "email", " Iris@Gmail.com ", "lasts", "72h"), http.StatusOK, origin+"/invite/")
 	invites := a.state().Invites
 	if len(invites) != 2 || !invites[0].Expires.Equal(a.now.Add(24*time.Hour)) || invites[0].Email != "" {
 		t.Fatalf("invites %#v", invites)
 	}
-	if invites[1].Email != "ibu@gmail.com" || !invites[1].Expires.Equal(a.now.Add(72*time.Hour)) {
+	if invites[1].Email != "iris@gmail.com" || !invites[1].Expires.Equal(a.now.Add(72*time.Hour)) {
 		t.Fatalf("invites %#v", invites)
 	}
 	for _, lasts := range []string{"30m", "bogus", "168h", "-24h"} {
 		has(t, a.post("/admin/invites", "lasts", lasts), http.StatusBadRequest, "Choose how long the invite lasts.")
 	}
-	has(t, a.post("/admin/invites", "email", "ibu@gmail"), http.StatusBadRequest, "That is not an email address.")
+	has(t, a.post("/admin/invites", "email", "iris@gmail"), http.StatusBadRequest, "That is not an email address.")
 	if len(a.state().Invites) != 2 {
 		t.Fatal("a refused invite was stored")
 	}
@@ -600,15 +600,15 @@ func TestTheProviderIsSavedOnlyWhenItAnswers(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
 	a.provider.discoverErr = errors.New("no answer")
-	has(t, a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s1", "name", "Pawl"), http.StatusBadGateway, "did not answer")
+	has(t, a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s1", "name", "Acme"), http.StatusBadGateway, "did not answer")
 	has(t, a.post("/admin/settings/provider", "issuer", "http://id.example", "client_id", "c1", "client_secret", "s1"), http.StatusBadRequest)
 	if a.state().Provider != nil {
 		t.Fatal("saved")
 	}
 	a.provider.discoverErr = nil
 	a.provide()
-	a.post("/admin/settings/provider", "issuer", issuer+"/", "client_id", "c1", "client_secret", "", "name", "Pawl ID")
-	if got := *a.state().Provider; got != (store.Provider{Issuer: issuer, ClientID: "c1", ClientSecret: "s1", Name: "Pawl ID"}) {
+	a.post("/admin/settings/provider", "issuer", issuer+"/", "client_id", "c1", "client_secret", "", "name", "Acme ID")
+	if got := *a.state().Provider; got != (store.Provider{Issuer: issuer, ClientID: "c1", ClientSecret: "s1", Name: "Acme ID"}) {
 		t.Fatalf("got %#v", got)
 	}
 	r := a.get("/admin/settings")
@@ -622,7 +622,7 @@ func join(t *testing.T, a *app) {
 	t.Helper()
 	a.provide()
 	link := a.inviteLink()
-	has(t, a.get(link), http.StatusOK, "You're Invited", "Sign In with Pawl")
+	has(t, a.get(link), http.StatusOK, "You're Invited", "Sign In with Acme")
 	r := a.post(link)
 	if r.Code != http.StatusFound || !strings.HasPrefix(r.Header().Get("Location"), issuer+"/authorize") {
 		t.Fatalf("%d %s", r.Code, r.Header().Get("Location"))
@@ -651,20 +651,20 @@ func TestAnInviteJoinsAndShowsTheAddress(t *testing.T) {
 			t.Fatalf("a ClientID in the log: %s", line)
 		}
 	}
-	has(t, a.get("/admin"), http.StatusOK, `<span class="name">Budi</span>`, "<span>budi@example.com</span><span>Mum</span>")
+	has(t, a.get("/admin"), http.StatusOK, `<span class="name">Alice</span>`, "<span>alice@example.com</span><span>Mum</span>")
 }
 
 func TestALookalikeAddressFromTheProviderDoesNotJoinALockedInvite(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
 	a.provide()
-	r := a.post("/admin/invites", "email", "ibu@gmail.com")
+	r := a.post("/admin/invites", "email", "iris@gmail.com")
 	found := regexp.MustCompile(regexp.QuoteMeta(origin) + `/invite/([0-9a-f]{32})`).FindStringSubmatch(r.Body.String())
 	if found == nil {
 		t.Fatalf("no invite link in %s", r.Body.String())
 	}
 	link := "/invite/" + found[1]
-	for _, lookalike := range []string{"İbu@gmail.com", "Kbu@gmail.com"} {
+	for _, lookalike := range []string{"İris@gmail.com", "Kris@gmail.com"} {
 		a.provider.person = oidc.Person{Sub: "sub-fake", Email: lookalike, Name: "Fake", AuthTime: a.now}
 		a.post(link)
 		a.callback()
@@ -673,13 +673,13 @@ func TestALookalikeAddressFromTheProviderDoesNotJoinALockedInvite(t *testing.T) 
 			t.Fatalf("%q joined: %#v %v", lookalike, state, a.dns.clients)
 		}
 	}
-	a.provider.person = oidc.Person{Sub: "sub-ibu", Email: "Ibu@Gmail.COM", Name: "Ibu", AuthTime: a.now}
+	a.provider.person = oidc.Person{Sub: "sub-iris", Email: "Iris@Gmail.COM", Name: "Iris", AuthTime: a.now}
 	a.post(link)
 	if r := a.callback(); r.Code != http.StatusSeeOther {
 		t.Fatalf("callback %d %s", r.Code, r.Body.String())
 	}
 	state := a.state()
-	if len(state.People) != 1 || state.People[0].Email != "ibu@gmail.com" || len(state.Invites) != 0 {
+	if len(state.People) != 1 || state.People[0].Email != "iris@gmail.com" || len(state.Invites) != 0 {
 		t.Fatalf("state %#v", state)
 	}
 }
@@ -688,7 +688,7 @@ func TestAStrangerIsToldTheyAreNotInvitedAndNotRecorded(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
 	a.provide()
-	has(t, a.get("/"), http.StatusOK, "Sign In with Pawl", "Admin Sign-In")
+	has(t, a.get("/"), http.StatusOK, "Sign In with Acme", "Admin Sign-In")
 	a.post("/auth/signin")
 	has(t, a.callback(), http.StatusForbidden, "been invited. Ask the admin for an invite link.")
 	if len(a.state().People) != 0 {
@@ -786,7 +786,7 @@ func TestPersonSignInIsNotForcedFresh(t *testing.T) {
 	}
 	session, ok := a.server.openCookie(a.jar[sessionCookie], sessionCookie)
 	person := a.state().People[0]
-	if !ok || session.Person != person.ID || session.Issuer != issuer || session.Sub != "sub-budi" || session.SID != "sid-1" || session.Made != a.now.Unix() {
+	if !ok || session.Person != person.ID || session.Issuer != issuer || session.Sub != "sub-alice" || session.SID != "sid-1" || session.Made != a.now.Unix() {
 		t.Fatalf("session %#v", session)
 	}
 }
@@ -798,7 +798,7 @@ func TestAFlowFromTheOldProviderExpires(t *testing.T) {
 	code := a.invite("note", "Mum")
 	a.post("/invite/" + code)
 	flow := a.jar[signinCookie]
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Acme")
 	a.jar[signinCookie] = flow
 	a.provider.person.AuthTime = a.now
 	has(t, a.callback(), http.StatusBadRequest, "This Sign-In Has Expired")
@@ -854,12 +854,12 @@ func TestALockedInviteRefusesAnotherAccount(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
 	a.provide()
-	code := a.invite("email", "ibu@gmail.com")
+	code := a.invite("email", "iris@gmail.com")
 	a.post("/invite/" + code)
 	a.provider.person.AuthTime = a.now
 	r := a.callback()
 	has(t, r, http.StatusForbidden, "This invite is for another account. Sign in with the account it was sent to, or ask the admin for a new one.")
-	if strings.Contains(r.Body.String(), "ibu@gmail.com") {
+	if strings.Contains(r.Body.String(), "iris@gmail.com") {
 		t.Fatal("the error page shows the locked address")
 	}
 	for _, line := range a.logs {
@@ -870,12 +870,12 @@ func TestALockedInviteRefusesAnotherAccount(t *testing.T) {
 	if len(a.state().People) != 0 || !a.server.Service.ValidInvite(code) {
 		t.Fatal("the invite was used")
 	}
-	a.provider.person = oidc.Person{Sub: "sub-ibu", Email: "ibu@gmail.com", Name: "Ibu", AuthTime: a.now}
+	a.provider.person = oidc.Person{Sub: "sub-iris", Email: "iris@gmail.com", Name: "Iris", AuthTime: a.now}
 	a.post("/invite/" + code)
 	if r := a.callback(); r.Code != http.StatusSeeOther {
 		t.Fatalf("callback %d %s", r.Code, r.Body.String())
 	}
-	if people := a.state().People; len(people) != 1 || people[0].Email != "ibu@gmail.com" {
+	if people := a.state().People; len(people) != 1 || people[0].Email != "iris@gmail.com" {
 		t.Fatalf("people %#v", people)
 	}
 }
@@ -908,10 +908,10 @@ func TestTheInvitePageNeverShowsTheAddress(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
 	a.provide()
-	code := a.invite("email", "ibu@gmail.com")
+	code := a.invite("email", "iris@gmail.com")
 	r := a.get("/invite/" + code)
 	has(t, r, http.StatusOK, "You're Invited")
-	if strings.Contains(r.Body.String(), "ibu@gmail.com") {
+	if strings.Contains(r.Body.String(), "iris@gmail.com") {
 		t.Fatal("the invite page shows the locked address")
 	}
 }
@@ -919,9 +919,9 @@ func TestTheInvitePageNeverShowsTheAddress(t *testing.T) {
 func TestTheInviteListShowsLockAndTimeLeft(t *testing.T) {
 	a := newApp(t)
 	a.setUp()
-	a.invite("note", "Mum", "email", "ibu@gmail.com", "lasts", "72h")
+	a.invite("note", "Mum", "email", "iris@gmail.com", "lasts", "72h")
 	a.invite("note", "", "email", "", "lasts", "1h")
-	has(t, a.get("/admin"), http.StatusOK, "Mum", "For ibu@gmail.com", "Expires in 3 days", "Invite", "Expires in 1 hour")
+	has(t, a.get("/admin"), http.StatusOK, "Mum", "For iris@gmail.com", "Expires in 3 days", "Invite", "Expires in 1 hour")
 	a.now = a.now.Add(30 * time.Minute)
 	has(t, a.get("/admin"), http.StatusOK, "Expires in 30 minutes")
 }
@@ -1410,7 +1410,7 @@ func TestConnectingLinksTheSubjectAndEndsOtherSessions(t *testing.T) {
 	epoch := a.state().Admin.Epoch
 	a.connect(key)
 	admin := a.state().Admin
-	if admin.Link == nil || admin.Link.Issuer != issuer || admin.Link.Sub != "sub-budi" || !admin.Link.Linked.Equal(a.now) || admin.Epoch == epoch {
+	if admin.Link == nil || admin.Link.Issuer != issuer || admin.Link.Sub != "sub-alice" || !admin.Link.Linked.Equal(a.now) || admin.Epoch == epoch {
 		t.Fatalf("admin %#v %#v", admin, admin.Link)
 	}
 	if session := a.session(); session.Via != "provider" || session.Fresh != a.now.Unix() || session.Epoch != admin.Epoch {
@@ -1457,7 +1457,7 @@ func TestOnlyTheLinkedAccountSignsInAsAdmin(t *testing.T) {
 	has(t, a.get("/admin"), http.StatusOK, "People")
 	signOut(a)
 	a.post("/admin/login/provider")
-	a.provider.person = oidc.Person{Sub: "sub-other", Email: "budi@example.com", Name: "Budi", AuthTime: a.now}
+	a.provider.person = oidc.Person{Sub: "sub-other", Email: "alice@example.com", Name: "Alice", AuthTime: a.now}
 	a.logs = nil
 	has(t, a.callback(), http.StatusUnauthorized, "That did not match.")
 	if _, found := a.jar[adminCookie]; found || a.failures() != 1 {
@@ -1472,7 +1472,7 @@ func TestOnlyTheLinkedAccountSignsInAsAdmin(t *testing.T) {
 		}
 	}
 	a.post("/admin/login/provider")
-	a.provider.person = oidc.Person{Sub: "sub-budi", Email: "budi@example.com"}
+	a.provider.person = oidc.Person{Sub: "sub-alice", Email: "alice@example.com"}
 	if r := a.callback(); r.Code != http.StatusUnauthorized {
 		t.Fatalf("a stale sign-in let the admin in: %d", r.Code)
 	}
@@ -1488,7 +1488,7 @@ func TestTheLoginPageShowsWhatIsPossible(t *testing.T) {
 	signOut(a)
 	r := a.get("/admin/login")
 	has(t, r, http.StatusOK, `name="username"`)
-	if strings.Contains(r.Body.String(), "/admin/login/provider") || strings.Contains(r.Body.String(), "Sign In with Pawl") {
+	if strings.Contains(r.Body.String(), "/admin/login/provider") || strings.Contains(r.Body.String(), "Sign In with Acme") {
 		t.Fatal("a provider button without a link")
 	}
 	if r := a.post("/admin/login/provider"); r.Code != http.StatusConflict {
@@ -1500,8 +1500,8 @@ func TestTheLoginPageShowsWhatIsPossible(t *testing.T) {
 	a.signInLocally(key)
 	a.connect(key)
 	signOut(a)
-	has(t, a.get("/admin/login"), http.StatusOK, `name="username"`, `action="/admin/login/provider"`, "Sign In with Pawl")
-	has(t, a.post("/admin/login", "username", "root.admin", "password", "wrong wrong wrong"), http.StatusUnauthorized, "Sign In with Pawl")
+	has(t, a.get("/admin/login"), http.StatusOK, `name="username"`, `action="/admin/login/provider"`, "Sign In with Acme")
+	has(t, a.post("/admin/login", "username", "root.admin", "password", "wrong wrong wrong"), http.StatusUnauthorized, "Sign In with Acme")
 }
 
 func TestChangingTheIssuerOrClientIDUnlinks(t *testing.T) {
@@ -1511,11 +1511,11 @@ func TestChangingTheIssuerOrClientIDUnlinks(t *testing.T) {
 	a.connect(key)
 	has(t, a.get("/admin/settings"), http.StatusOK, "Changing the issuer or client ID removes the link.")
 	epoch := a.state().Admin.Epoch
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s2", "name", "Pawl ID")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s2", "name", "Acme ID")
 	if state := a.state(); state.Admin.Link == nil || state.Admin.Epoch != epoch || state.Provider.ClientSecret != "s2" {
 		t.Fatal("a new secret or name unlinked")
 	}
-	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s3", "name", "Pawl"); r.Code != http.StatusSeeOther {
+	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s3", "name", "Acme"); r.Code != http.StatusSeeOther {
 		t.Fatalf("%d %s", r.Code, r.Body.String())
 	}
 	if state := a.state(); state.Admin.Link != nil || state.Admin.Epoch == epoch {
@@ -1523,7 +1523,7 @@ func TestChangingTheIssuerOrClientIDUnlinks(t *testing.T) {
 	}
 	has(t, a.get("/admin/settings"), http.StatusOK, "Not linked", "Connect OIDC")
 	a.connect(key)
-	a.post("/admin/settings/provider", "issuer", "https://other.example", "client_id", "c2", "client_secret", "s4", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", "https://other.example", "client_id", "c2", "client_secret", "s4", "name", "Acme")
 	if a.state().Admin.Link != nil {
 		t.Fatal("a new issuer kept the link")
 	}
@@ -1568,7 +1568,7 @@ func TestAnAdminFlowNeverMakesAPerson(t *testing.T) {
 	if len(a.state().People) != 0 {
 		t.Fatal("an admin flow made a person")
 	}
-	a.provider.person = oidc.Person{Sub: "sub-budi", Email: "budi@example.com", AuthTime: a.now}
+	a.provider.person = oidc.Person{Sub: "sub-alice", Email: "alice@example.com", AuthTime: a.now}
 	a.post("/auth/signin")
 	has(t, a.callback(), http.StatusForbidden, "been invited")
 	if _, found := a.jar[adminCookie]; found || len(a.state().People) != 0 {
@@ -1755,7 +1755,7 @@ func TestSigningInAgainIsOnlyForTheLinkedAccount(t *testing.T) {
 		t.Fatalf("another account made the session fresh, or not counted: %#v %d %v", session, a.failures(), a.logs)
 	}
 	a.post("/admin/settings/fresh")
-	a.provider.person = oidc.Person{Sub: "sub-budi", AuthTime: a.now.Add(-2 * time.Minute)}
+	a.provider.person = oidc.Person{Sub: "sub-alice", AuthTime: a.now.Add(-2 * time.Minute)}
 	has(t, a.callback(), http.StatusUnauthorized)
 	if a.failures() != 2 {
 		t.Fatalf("a stale fresh sign-in not counted: %d", a.failures())
@@ -1770,11 +1770,11 @@ func TestWithLocalOffTheFormIsGone(t *testing.T) {
 	epoch := a.state().Admin.Epoch
 	signOut(a)
 	r := a.get("/admin/login")
-	has(t, r, http.StatusOK, "Sign In with Pawl", `action="/admin/login/provider"`)
+	has(t, r, http.StatusOK, "Sign In with Acme", `action="/admin/login/provider"`)
 	if strings.Contains(r.Body.String(), `name="username"`) || strings.Contains(r.Body.String(), `name="password"`) {
 		t.Fatal("the local form is still there")
 	}
-	has(t, a.post("/admin/login", "username", "root.admin", "password", password), http.StatusForbidden, "Local sign-in is off. Sign in with Pawl.")
+	has(t, a.post("/admin/login", "username", "root.admin", "password", password), http.StatusForbidden, "Local sign-in is off. Sign in with Acme.")
 	if _, found := a.jar[stepCookie]; found {
 		t.Fatal("a step was started")
 	}
@@ -1787,7 +1787,7 @@ func TestWithLocalOffTheFormIsGone(t *testing.T) {
 	if r := a.get("/admin"); r.Code != http.StatusFound || r.Header().Get("Location") != "/admin/login" {
 		t.Fatalf("a local session opened the admin: %d", r.Code)
 	}
-	has(t, a.get("/admin/login"), http.StatusOK, "Sign In with Pawl")
+	has(t, a.get("/admin/login"), http.StatusOK, "Sign In with Acme")
 	a.jar[adminCookie] = a.server.sealCookie(sealed{Epoch: epoch, Via: "provider", Expires: a.now.Add(time.Hour).Unix()}, adminCookie)
 	has(t, a.get("/admin"), http.StatusOK, "People")
 }
@@ -1798,7 +1798,7 @@ func TestARecoverySessionEndsWhenTheVariableGoes(t *testing.T) {
 	a.turnOff(key)
 	signOut(a)
 	a.restart(true)
-	has(t, a.get("/admin/login"), http.StatusOK, `name="username"`, "Sign In with Pawl")
+	has(t, a.get("/admin/login"), http.StatusOK, `name="username"`, "Sign In with Acme")
 	a.signInLocally(key)
 	if session := a.session(); session.Via != "local" {
 		t.Fatalf("session %#v", session)
@@ -1832,7 +1832,7 @@ func TestRecoveryUnwindsInTheApp(t *testing.T) {
 	}
 	a.connect(key)
 	a.post("/admin/settings/local-off", "current", password)
-	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Pawl"); r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/admin/settings?done=provider" {
+	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Acme"); r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/admin/settings?done=provider" {
 		t.Fatalf("%d %s", r.Code, r.Header().Get("Location"))
 	}
 	if state := a.state(); state.Provider.ClientID != "c2" || state.Pending != nil || state.Admin.Link != nil {
@@ -1919,7 +1919,7 @@ func TestAProviderChangeWhileLocalIsOffWaits(t *testing.T) {
 	a.turnOff(key)
 	link := *a.state().Admin.Link
 	epoch := a.state().Admin.Epoch
-	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Pawl"); r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/admin/settings?done=pending" {
+	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Acme"); r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/admin/settings?done=pending" {
 		t.Fatalf("%d %s", r.Code, r.Header().Get("Location"))
 	}
 	state := a.state()
@@ -1927,13 +1927,13 @@ func TestAProviderChangeWhileLocalIsOffWaits(t *testing.T) {
 		t.Fatalf("provider %#v pending %#v", state.Provider, state.Pending)
 	}
 	has(t, a.get("/admin/settings?done=pending"), http.StatusOK, "Connect OIDC to finish this change.", `action="/admin/settings/pending/discard"`)
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s9", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s9", "name", "Acme")
 	if state := a.state(); state.Provider.ClientSecret != "s1" || state.Pending.ClientSecret != "s9" {
 		t.Fatal("a new secret applied at once")
 	}
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Pawl")
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "", "name", "Pawl ID")
-	if state := a.state(); state.Provider.Name != "Pawl ID" || state.Provider.ClientID != "c1" || state.Pending == nil || state.Pending.ClientID != "c2" || *state.Admin.Link != link {
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Acme")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "", "name", "Acme ID")
+	if state := a.state(); state.Provider.Name != "Acme ID" || state.Provider.ClientID != "c1" || state.Pending == nil || state.Pending.ClientID != "c2" || *state.Admin.Link != link {
 		t.Fatalf("a name change did not apply at once: %#v %#v", state.Provider, state.Pending)
 	}
 	a.again()
@@ -1956,7 +1956,7 @@ func TestAProviderChangeWhileLocalIsOffWaits(t *testing.T) {
 	}
 	link = *state.Admin.Link
 	provider := *state.Provider
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c3", "client_secret", "s3", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c3", "client_secret", "s3", "name", "Acme")
 	if r := a.post("/admin/settings/pending/discard"); r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/admin/settings?done=discarded" {
 		t.Fatalf("discard %d", r.Code)
 	}
@@ -1964,17 +1964,17 @@ func TestAProviderChangeWhileLocalIsOffWaits(t *testing.T) {
 		t.Fatal("discard changed more than the pending change")
 	}
 	has(t, a.get("/admin/settings?done=discarded"), http.StatusOK, "The change was discarded.")
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c4", "client_secret", "s4", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c4", "client_secret", "s4", "name", "Acme")
 	a.connectPending(key)
 	a.post("/admin/settings/pending/discard")
 	a.provider.person = oidc.Person{Sub: "sub-third", AuthTime: a.now}
 	has(t, a.callback(), http.StatusBadRequest, "This Sign-In Has Expired")
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c5", "client_secret", "s5", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c5", "client_secret", "s5", "name", "Acme")
 	a.now = a.now.Add(time.Minute)
 	if r := a.post("/admin/settings/connect", "current", password, "code", backup[0]); r.Code != http.StatusFound {
 		t.Fatalf("connect %d", r.Code)
 	}
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c6", "client_secret", "s6", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c6", "client_secret", "s6", "name", "Acme")
 	has(t, a.callback(), http.StatusBadRequest, "This Sign-In Has Expired")
 	if state := a.state(); *state.Provider != provider || *state.Admin.Link != link || state.Pending.ClientID != "c6" {
 		t.Fatal("a pending flow finished after its change was discarded or replaced")
@@ -2012,7 +2012,7 @@ func TestANewSecretNeedsAFreshSignInBeforeLocalGoesOff(t *testing.T) {
 	key, _ := a.setUp()
 	a.provide()
 	a.connect(key)
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s2", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s2", "name", "Acme")
 	if session := a.session(); session.Fresh != 0 || a.state().Admin.Link == nil {
 		t.Fatalf("session %#v", session)
 	}
@@ -2051,7 +2051,7 @@ func TestUnlinkingTurnsLocalSignInBackOn(t *testing.T) {
 	if r := a.post("/admin/settings/local-off", "current", password); r.Code != http.StatusSeeOther {
 		t.Fatalf("local off %d", r.Code)
 	}
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Pawl")
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Acme")
 	if state := a.state(); state.Provider.ClientID != "c2" || state.Admin.Link != nil || state.Admin.LocalOff {
 		t.Fatalf("a provider change that unlinked left local sign-in off: %#v %v", state.Admin.Link, state.Admin.LocalOff)
 	}
@@ -2107,7 +2107,7 @@ func TestABackchannelLogoutEndsThePersonsSessions(t *testing.T) {
 	a.now = a.now.Add(time.Minute)
 	second := a.signInAsPerson("s2")
 	a.now = a.now.Add(time.Minute)
-	a.logout("sub-budi", "s1", "j1")
+	a.logout("sub-alice", "s1", "j1")
 	if body := a.home(first); strings.Contains(body, "Your DNS Address") || !strings.Contains(body, "A private DNS address for the people the admin invites.") {
 		t.Fatalf("the ended session still opens: %s", body)
 	}
@@ -2115,7 +2115,7 @@ func TestABackchannelLogoutEndsThePersonsSessions(t *testing.T) {
 		t.Fatal("a session with another sid was ended")
 	}
 	a.now = a.now.Add(time.Minute)
-	a.logout("sub-budi", "", "j2")
+	a.logout("sub-alice", "", "j2")
 	if body := a.home(second); strings.Contains(body, "Your DNS Address") {
 		t.Fatal("an entry without a sid left a session made before it")
 	}
@@ -2125,11 +2125,11 @@ func TestABackchannelLogoutEndsThePersonsSessions(t *testing.T) {
 		t.Fatal("a session made after the entry was ended")
 	}
 	state := a.state()
-	if len(state.Ended) != 2 || state.Ended[0] != (store.Ended{Issuer: issuer, Sub: "sub-budi", SID: "s1", At: state.Ended[0].At}) || state.People[0].Status != store.Active {
+	if len(state.Ended) != 2 || state.Ended[0] != (store.Ended{Issuer: issuer, Sub: "sub-alice", SID: "s1", At: state.Ended[0].At}) || state.People[0].Status != store.Active {
 		t.Fatalf("state %#v %#v", state.Ended, state.People)
 	}
 	for _, line := range a.logs {
-		if strings.Contains(line, "sub-budi") || strings.Contains(line, "tok-secret") || strings.Contains(line, "s1") {
+		if strings.Contains(line, "sub-alice") || strings.Contains(line, "tok-secret") || strings.Contains(line, "s1") {
 			t.Fatalf("log %q", line)
 		}
 	}
@@ -2143,7 +2143,7 @@ func TestABackchannelLogoutOfTheAdminRaisesTheEpoch(t *testing.T) {
 	epoch := a.state().Admin.Epoch
 	has(t, a.get("/admin"), http.StatusOK, "People")
 	a.now = a.now.Add(time.Minute)
-	a.logout("sub-budi", "", "j1")
+	a.logout("sub-alice", "", "j1")
 	if a.state().Admin.Epoch == epoch {
 		t.Fatal("the epoch stayed")
 	}
@@ -2158,7 +2158,7 @@ func TestAnAdminProviderSessionEndsByItsSid(t *testing.T) {
 	a.provide()
 	a.provider.person.SID = "as1"
 	a.connect(key)
-	if session := a.session(); session.Issuer != issuer || session.Sub != "sub-budi" || session.SID != "as1" || session.Made != a.now.Unix() {
+	if session := a.session(); session.Issuer != issuer || session.Sub != "sub-alice" || session.SID != "as1" || session.Made != a.now.Unix() {
 		t.Fatalf("session %#v", session)
 	}
 	viaProvider := a.jar[adminCookie]
@@ -2187,7 +2187,7 @@ func TestAnAdminProviderSessionEndsByItsSid(t *testing.T) {
 	if r := a.callback(); r.Code != http.StatusSeeOther {
 		t.Fatalf("provider sign-in %d %s", r.Code, r.Body.String())
 	}
-	if session := a.session(); session.SID != "as2" || session.Sub != "sub-budi" || session.Issuer != issuer || session.Made != a.now.Unix() {
+	if session := a.session(); session.SID != "as2" || session.Sub != "sub-alice" || session.Issuer != issuer || session.Made != a.now.Unix() {
 		t.Fatalf("session %#v", session)
 	}
 	if r := a.post("/admin/settings/password", "current", password, "code", a.code(key), "password", password+"!", "again", password+"!"); r.Code != http.StatusSeeOther {
@@ -2319,7 +2319,7 @@ func TestEndedEntriesGoAfterTwelveHours(t *testing.T) {
 	join(t, a)
 	cookie := a.jar[sessionCookie]
 	a.now = a.now.Add(time.Minute)
-	a.logout("sub-budi", "s1", "j1")
+	a.logout("sub-alice", "s1", "j1")
 	if len(a.state().Ended) != 1 {
 		t.Fatal("not recorded")
 	}
@@ -2511,24 +2511,24 @@ func TestAMovedProviderNeedsItsSecretAgain(t *testing.T) {
 	a.provide()
 	has(t, a.get("/admin/settings"), http.StatusOK, "A new issuer or client ID needs its secret again.")
 	for _, form := range [][]string{
-		{"issuer", "https://attacker.example", "client_id", "c1", "client_secret", "", "name", "Pawl"},
-		{"issuer", issuer, "client_id", "c2", "client_secret", "", "name", "Pawl"},
+		{"issuer", "https://attacker.example", "client_id", "c1", "client_secret", "", "name", "Acme"},
+		{"issuer", issuer, "client_id", "c2", "client_secret", "", "name", "Acme"},
 	} {
 		has(t, a.post("/admin/settings/provider", form...), http.StatusBadRequest, "The client secret is missing.")
 	}
-	if got := *a.state().Provider; got != (store.Provider{Issuer: issuer, ClientID: "c1", ClientSecret: "s1", Name: "Pawl"}) {
+	if got := *a.state().Provider; got != (store.Provider{Issuer: issuer, ClientID: "c1", ClientSecret: "s1", Name: "Acme"}) {
 		t.Fatalf("got %#v", got)
 	}
 	a.turnOff(key)
-	has(t, a.post("/admin/settings/provider", "issuer", "https://attacker.example", "client_id", "c1", "client_secret", "", "name", "Pawl"), http.StatusBadRequest, "The client secret is missing.")
+	has(t, a.post("/admin/settings/provider", "issuer", "https://attacker.example", "client_id", "c1", "client_secret", "", "name", "Acme"), http.StatusBadRequest, "The client secret is missing.")
 	if a.state().Pending != nil {
 		t.Fatal("a moved provider waits with the old secret")
 	}
-	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s9", "name", "Pawl")
-	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "", "name", "Pawl ID"); r.Code != http.StatusSeeOther {
+	a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s9", "name", "Acme")
+	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "", "name", "Acme ID"); r.Code != http.StatusSeeOther {
 		t.Fatalf("%d %s", r.Code, r.Body.String())
 	}
-	if state := a.state(); state.Pending == nil || state.Pending.ClientSecret != "s9" || state.Pending.Name != "Pawl ID" || state.Provider.ClientSecret != "s1" {
+	if state := a.state(); state.Pending == nil || state.Pending.ClientSecret != "s9" || state.Pending.Name != "Acme ID" || state.Provider.ClientSecret != "s1" {
 		t.Fatalf("pending %#v provider %#v", state.Pending, state.Provider)
 	}
 }
@@ -2546,7 +2546,7 @@ func TestAReissuedSessionKeepsItsExpiry(t *testing.T) {
 		t.Fatalf("expires %d, want %d", got, expires)
 	}
 	a.now = a.now.Add(time.Hour)
-	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s1", "name", "Pawl"); r.Code != http.StatusSeeOther {
+	if r := a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c1", "client_secret", "s1", "name", "Acme"); r.Code != http.StatusSeeOther {
 		t.Fatalf("provider %d", r.Code)
 	}
 	if got := a.session().Expires; got != expires {
@@ -2570,7 +2570,7 @@ func TestTurningLocalOnDropsAWaitingChange(t *testing.T) {
 		a := newApp(t)
 		key, _ := a.setUp()
 		a.turnOff(key)
-		a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Pawl")
+		a.post("/admin/settings/provider", "issuer", issuer, "client_id", "c2", "client_secret", "s2", "name", "Acme")
 		if a.state().Pending == nil {
 			t.Fatal("no waiting change")
 		}

@@ -188,7 +188,7 @@ func TestAnUnverifiedEmailIsDroppedAndTheNameFallsBack(t *testing.T) {
 
 func TestAVerifiedEmailIsTrimmedButNeverFolded(t *testing.T) {
 	f := newFake(t)
-	for _, claim := range []string{"İbu@gmail.com", "Kbu@gmail.com", "Ibu@Gmail.COM"} {
+	for _, claim := range []string{"İris@gmail.com", "Kris@gmail.com", "Iris@Gmail.COM"} {
 		c := f.claims()
 		c["email"] = "  " + claim + " "
 		f.token = sign(t, "RS256", "r1", c)
@@ -196,7 +196,7 @@ func TestAVerifiedEmailIsTrimmedButNeverFolded(t *testing.T) {
 		if err != nil || person.Email != claim {
 			t.Fatalf("%q: got %q, %v", claim, person.Email, err)
 		}
-		if person.Email == "ibu@gmail.com" || person.Email == "kbu@gmail.com" {
+		if person.Email == "iris@gmail.com" || person.Email == "kris@gmail.com" {
 			t.Fatalf("%q was folded to %q", claim, person.Email)
 		}
 	}

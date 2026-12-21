@@ -7,19 +7,6 @@ import (
 	"strings"
 )
 
-var retired = []struct{ name, why string }{
-	{"PAWL_ISSUER", "the sign-in provider is set in the app's settings"},
-	{"PAWL_CLIENT_ID", "the sign-in provider is set in the app's settings"},
-	{"PAWL_CLIENT_SECRET", "the sign-in provider is set in the app's settings"},
-	{"ADMIN_SUBJECTS", "the app has its own admin account"},
-	{"ADMIN_EMAILS", "the app has its own admin account"},
-	{"ACCESS_TEAM", "sign-in goes through the app's provider"},
-	{"ACCESS_AUD", "sign-in goes through the app's provider"},
-	{"DOH_HOST", "the address comes from AdGuard's server name"},
-	{"SESSION_KEY", "sessions are sealed with a key derived from ENCRYPTION_KEY"},
-	{"CARD_ADGUARD_TIMEOUT", "the app no longer answers Pawl's card"},
-}
-
 type config struct {
 	AdGuardURL      string
 	AdGuardUser     string
@@ -29,7 +16,6 @@ type config struct {
 	Trusted         []netip.Prefix
 	DataDir         string
 	Listen          string
-	Retired         []string
 	ForceLocal      bool
 }
 
@@ -101,11 +87,6 @@ func load(getenv func(string) string) (config, []string) {
 		c.ForceLocal = true
 	default:
 		problems = append(problems, "LOCAL_SIGN_IN must be true or left empty")
-	}
-	for _, old := range retired {
-		if value(old.name) != "" {
-			c.Retired = append(c.Retired, old.name+" is no longer read; "+old.why)
-		}
 	}
 	if c.DataDir == "" {
 		c.DataDir = "/data"

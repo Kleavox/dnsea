@@ -107,9 +107,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	for _, note := range c.Retired {
-		log.Print(note)
-	}
 	if c.ForceLocal {
 		log.Print("local sign-in is on because LOCAL_SIGN_IN is set; remove it when you are back in")
 	}

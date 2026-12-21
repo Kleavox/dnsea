@@ -26,7 +26,7 @@ type fake struct {
 func newFake() *fake {
 	return &fake{
 		clients:  []map[string]any{{"name": "Laptop by hand", "ids": []any{"manual0123"}, "use_global_settings": false, "filtering_enabled": false, "upstreams": []any{"9.9.9.9"}}},
-		access:   map[string]any{"allowed_clients": []any{"100.64.0.0/10", "fd7a:115c:a1e0::/48", "manual0123"}, "disallowed_clients": []any{}, "blocked_hosts": []any{"version.bind"}},
+		access:   map[string]any{"allowed_clients": []any{"198.51.100.0/24", "2001:db8::/48", "manual0123"}, "disallowed_clients": []any{}, "blocked_hosts": []any{"version.bind"}},
 		tls:      map[string]any{"enabled": true, "server_name": "resolver.example.test", "force_https": true, "port_https": 443, "port_dns_over_tls": 853, "port_dns_over_quic": 853, "dns_names": []any{"resolver.example.test", "*.resolver.example.test"}, "private_key_saved": true, "valid_pair": true},
 		querylog: map[string]any{"enabled": true, "interval": 7776000000, "anonymize_client_ip": false, "ignored": []any{}},
 	}
@@ -146,7 +146,7 @@ func TestAllowingTouchesOnlyTheGivenID(t *testing.T) {
 	if err := api.Allow(ctx, "0123456789abcdef0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48", "manual0123", "0123456789abcdef0123456789abcdef"}
+	want := []string{"198.51.100.0/24", "2001:db8::/48", "manual0123", "0123456789abcdef0123456789abcdef"}
 	if got := f.allowed(); !slices.Equal(got, want) {
 		t.Fatalf("allowed %v", got)
 	}
